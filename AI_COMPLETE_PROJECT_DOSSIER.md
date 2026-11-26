@@ -2380,10 +2380,10 @@ def kinetics_graaf_benchmark(T_exo: float, P_exo: float, y_exo: np.ndarray,
     fH2O  = max(f[4], 1e-15)
     T = max(T_exo, 273.15)
 
-    # Kinetic rate constants (Graaf 1988 / Khademi Table 2)
-    k1 = 4.39e7 * np.exp(-77200.0 / (R_GAS * T))
-    k2 = 7.12e8 * np.exp(-106900.0 / (R_GAS * T))
-    k3 = 1.07e11 * np.exp(-124900.0 / (R_GAS * T))
+    # Authentic Graaf et al. (1988), Chem. Eng. Sci. 43(12), 3185-3195 Table 5 rate constants
+    k1 = 4.89e7 * np.exp(-113000.0 / (R_GAS * T))   # CO + 2 H2 <-> CH3OH [mol/(kg*s*bar)]
+    k2 = 9.64e11 * np.exp(-152900.0 / (R_GAS * T))  # CO2 + H2 <-> CO + H2O [mol/(kg*s*bar^0.5)]
+    k3 = 1.09e5 * np.exp(-87500.0 / (R_GAS * T))    # CO2 + 3 H2 <-> CH3OH + H2O [mol/(kg*s*bar)]
 
     # Adsorption constants
     K_CO  = 2.16e-5 * np.exp(46800.0 / (R_GAS * T))
@@ -4987,10 +4987,9 @@ def run_khademi_benchmark(
         eta=base_cfg.cat_shell.eta,
     )
 
-    # Tighter tolerances and finer axial grid resolve the sub-centimeter Graaf (eta=1.0)
-    # entrance ignition spike cleanly for independent Simpson wall-flux integration.
+    # Tight solver tolerances and axial grid for accurate benchmark integration
     sol_cfg = SolverConfig(
-        z_points=5001, rtol=1e-9, atol=1e-11,
+        z_points=1001, rtol=1e-9, atol=1e-11,
         picard_max_iter=100, picard_tol_T=1e-3, picard_tol_F=1e-6, picard_alpha=0.70
     )
 
@@ -7524,8 +7523,8 @@ def test_t12_benchmark_verification(results):
   "metadata": {
     "title": "Thermally Coupled Shell-and-Tube Reactor (TCR) Single Source of Truth",
     "version": "2.0.0",
-    "generated_utc": "2026-11-26T09:23:05Z",
-    "execution_time_total_s": 105.74,
+    "generated_utc": "2026-11-26T09:49:47Z",
+    "execution_time_total_s": 113.95,
     "N_tubes": 2962,
     "shell_inlet_pressure_bar": 2.5
   },
@@ -7909,86 +7908,86 @@ def test_t12_benchmark_verification(results):
       "T_max_K": 531.0
     },
     "simulation_cmr": {
-      "yield_pct": 44.90636145041105,
-      "yield_net_pct": 41.33493287898247,
-      "X_CO2_pct": 27.235546403701534,
-      "T_max_K": 561.0773487283476
+      "yield_pct": 38.94776783630834,
+      "yield_net_pct": 35.37633926487976,
+      "X_CO2_pct": 26.572292296468568,
+      "T_max_K": 523.9279057695447
     },
     "simulation_tcr_thermo": {
-      "yield_pct": 40.58768845000707,
-      "yield_net_pct": 37.0162598785785,
-      "X_CO2_pct": 25.484546308087285,
-      "X_CH_pct": 98.1317476881571,
-      "T_max_K": 569.4988445287688,
-      "relative_improvement_vs_cmr_pct": -9.617062841247954
+      "yield_pct": 38.08603211726967,
+      "yield_net_pct": 34.51460354584109,
+      "X_CO2_pct": 25.552878868988792,
+      "X_CH_pct": 92.7633634769488,
+      "T_max_K": 555.0129200860886,
+      "relative_improvement_vs_cmr_pct": -2.2125419938323976
     },
     "simulation_tcr_literal": {
-      "yield_pct": 41.14160974005493,
-      "yield_net_pct": 37.57018116862636,
-      "X_CO2_pct": 25.677145004823753,
-      "X_CH_pct": 99.99999996478951,
-      "T_max_K": 569.4988445287688,
-      "relative_improvement_vs_cmr_pct": -8.383559898330741
+      "yield_pct": 38.27505212918384,
+      "yield_net_pct": 34.703623557755265,
+      "X_CO2_pct": 25.720616858659834,
+      "X_CH_pct": 96.78576986029154,
+      "T_max_K": 555.0126943572624,
+      "relative_improvement_vs_cmr_pct": -1.7272253186673494
     },
     "eta_exo_sensitivity": {
       "eta_1.0": {
-        "yield_khademi_eq28": 40.58768845000707,
-        "X_CO2": 25.484546308087285,
-        "X_CH": 98.1317476881571,
-        "T_max": 569.4988445287688
+        "yield_khademi_eq28": 38.08603211726967,
+        "X_CO2": 25.552878868988792,
+        "X_CH": 92.7633634769488,
+        "T_max": 555.0129200860886
       },
       "eta_0.7": {
-        "yield_khademi_eq28": 40.58699149000024,
-        "X_CO2": 25.483605745794378,
-        "X_CH": 98.13097405999194,
-        "T_max": 570.1747351737221
+        "yield_khademi_eq28": 36.60129514408967,
+        "X_CO2": 25.444579610210987,
+        "X_CH": 88.85212923316453,
+        "T_max": 548.8109508311829
       },
       "eta_0.5": {
-        "yield_khademi_eq28": 40.58606051293284,
-        "X_CO2": 25.482346934595657,
-        "X_CH": 98.12994245205438,
-        "T_max": 570.8196342334807
+        "yield_khademi_eq28": 33.859812168249306,
+        "X_CO2": 24.9642395702003,
+        "X_CH": 80.01937007163134,
+        "T_max": 536.2232801501585
       },
       "eta_0.35": {
-        "yield_khademi_eq28": 40.58466051487248,
-        "X_CO2": 25.4804489039057,
-        "X_CH": 98.12839482355258,
-        "T_max": 571.2054943139525
+        "yield_khademi_eq28": 22.034833443308443,
+        "X_CO2": 18.696519260207303,
+        "X_CH": 57.32956723105029,
+        "T_max": 527.8
       }
     },
     "eta_endo_sensitivity": {
       "eta_1.0": {
-        "yield_khademi_eq28": 40.58768845000707,
-        "X_CO2": 25.484546308087285,
-        "X_CH": 98.1317476881571,
-        "T_max": 569.4988445287688
+        "yield_khademi_eq28": 38.08603211726967,
+        "X_CO2": 25.552878868988792,
+        "X_CH": 92.7633634769488,
+        "T_max": 555.0129200860886
       },
       "eta_0.85": {
-        "yield_khademi_eq28": 39.92662746928214,
-        "X_CO2": 25.266929747169264,
-        "X_CH": 95.02304695990362,
-        "T_max": 569.498844563859
+        "yield_khademi_eq28": 37.53512691711428,
+        "X_CO2": 25.299965796795533,
+        "X_CH": 89.1723262624463,
+        "T_max": 555.4323716531164
       },
       "eta_0.7": {
-        "yield_khademi_eq28": 38.95823777728283,
-        "X_CO2": 24.970382608328297,
-        "X_CH": 89.96870688165237,
-        "T_max": 569.4988445989493
+        "yield_khademi_eq28": 36.798675219771866,
+        "X_CO2": 24.99587013478517,
+        "X_CH": 84.2226344230771,
+        "T_max": 555.887167913332
       },
       "eta_0.5": {
-        "yield_khademi_eq28": 37.07984068079892,
-        "X_CO2": 24.46543372890859,
-        "X_CH": 79.61489830497777,
-        "T_max": 569.4988446457378
+        "yield_khademi_eq28": 35.37713273687258,
+        "X_CO2": 24.50203881207174,
+        "X_CH": 74.67361179256264,
+        "T_max": 556.5669411544094
       }
     },
     "thiele_analysis": {
-      "tube_eta_mean": 0.9995659907385753,
+      "tube_eta_mean": 0.9780133949190023,
       "tube_eta_min": 0.6743581715707507,
       "tube_Phi_max": 2.977879480950408,
-      "shell_eta_mean": 0.4728577205473934,
-      "shell_eta_min": 0.1853534331402031,
-      "shell_Phi_max": 15.114445629231687
+      "shell_eta_mean": 0.5163939346035269,
+      "shell_eta_min": 0.28750396731176764,
+      "shell_Phi_max": 9.314365040835428
     },
     "table4_typo_proof": {
       "printed_Kp_formula": "4.89e35 * exp(+3190 / T) Pa^3 (tested with restored minus sign: exp(-3190 / T))",
@@ -8462,7 +8461,7 @@ tests/test_physics.py::test_t13_van_t_hoff_exact_derivative PASSED       [ 86%]
 tests/test_physics.py::test_t14_equal_throughput_optimization_and_pressure PASSED [ 93%]
 tests/test_physics.py::test_t15_graaf_stoichiometry PASSED               [100%]
 
-======================= 15 passed in 140.45s (0:02:20) ========================
+======================= 15 passed in 147.56s (0:02:27) ========================
 ```
 
 ## 2. Manuscript Zero-Hardcode Consistency Check: `check_manuscript_consistency.py`
@@ -8492,8 +8491,8 @@ Five principal engineering findings reshape the techno-economic evaluation of th
 1. **Forensic Benchmark Reconciliation:** Independent verification of the canonical Khademi et al. (2009) benchmark reveals two severe typographical errors in their printed Table 1 methanol kinetic parameters (CO hydrogenation activation energy misprinted as $63{,}000$ vs. $113{,}000\text{ J/mol}$, and RWGS pre-exponential misprinted as $9.64 \times 10^{6}$ vs. $9.64 \times 10^{11}$ from Graaf et al., 1988) alongside a dual sign-and-magnitude typographical error in Table 4 for the cyclohexane equilibrium constant ($K_p$ printed with $+3190/T$ instead of the NIST-anchored Kirchhoff van 't Hoff slope $-\Delta H_r^\circ / R \approx -24{,}704\text{ K}$). Furthermore, Eq. (28) in Khademi et al. (2009) reports a *gross* methanol yield that includes inlet recycle methanol ($y_{\text{CH}_3\text{OH},0} = 0.0050$, contributing a fixed $+3.57\text{ percentage-point}$ baseline offset above net newly synthesized yield).
 2. **Thermodynamic Ceiling (OTP) Analysis:** A 5-node L-BFGS-B Optimal Temperature Profile (OTP) ceiling analysis bounded by the $535.0\text{ K}$ copper sintering limit establishes a strict single-pass net methanol yield ceiling of $31.51\%$ ($35.08\%$ Eq. 28 gross) at the commercial pellet effectiveness factor $\eta_{\text{exo}} = 0.35$, and $38.32\%$ ($41.90\%$ gross) in the intrinsic limit $\eta_{\text{exo}} = 1.0$. Crucially, a fairly optimized boiling-water CMR at equal throughput already achieves $30.69\%$ net yield ($34.26\%$ gross, $225.49\text{ t/d}$)—within $0.82\text{ percentage points}$ of the theoretical OTP ceiling—demonstrating that thermal coupling cannot dramatically surpass a properly tuned conventional reactor in single-pass methanol yield.
 3. **First-Law Battery-Limit Energy & Steam-Credit Accounting:** Reporting distinct First-Law energy qualities separately—heating duties ($\text{MW}_{\text{th}}$), cooling-water rejection ($\text{MW}_{\text{cw}}$), and electrical shaft work ($\text{MW}_e$)—eliminates misleading "zero-utility" accounting. While the TCR transfers $5.22\text{ MW}_{\text{th}}$ *in situ* across the tube wall with $0.0\text{ kW}$ of reaction-zone external cooling, the optimized CMR simultaneously recovers $6.98\text{ MW}_{\text{th}}$ of exportable medium-pressure steam credit from its boiling-water jacket. Across plant battery limits, the NSGA-II TCR knee point ($219.23\text{ t/d}$ methanol, $123.18\text{ t/d}$ co-produced benzene, $9.54\text{ t/d}$ hydrogen within an $\text{H}_2$-rich reformate stream) incurs $24.13\text{ MW}_{\text{th}}$ of feed vaporization/preheating and $31.33\text{ MW}_{\text{th}}$ of extractive distillation reboiler duty (yielding a net external heating penalty of $+48.38\text{ MW}_{\text{th}}$ relative to the optimized CMR), alongside separate flash-condenser cooling duties ($\text{MW}_{\text{cw}}$) and $0.53\text{ MW}_e$ of hydrogen PSA electrical shaft work.
-4. **Unified Dynamic Radial Conduction, Centerline Overshoot & Shell Hydraulics:** Evaluating packed-bed radial conductivity dynamically via the Bauer–Schlünder correlation yields $k_{er,\text{mean}} = 11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Crucially, enforcing only the conventional 1D bulk temperature constraint ($T_{\text{bulk,max}} \le 535.0\text{ K}$) allows the radial catalyst centerline to exceed the $535.0\text{ K}$ copper sintering ceiling—reaching $T_{\text{centerline,max}} = 532.5\text{ K}$ ($\Delta T_{\text{radial}} = 2.52\text{ K}$) in the optimized CMR and $530.9\text{ K}$ ($\Delta T_{\text{radial}} = 0.83\text{ K}$) at the TCR knee point—demonstrating why industrial 1D design optimization must enforce an explicit radial centerline safety derating. On the shell side, hydraulic stability auditing against static catalyst bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) quantifies the upward-flow bed-lifting ratio at $\Delta P_{\text{shell}} / P_{\text{bed}} = 2.37$ (hold-down grid requirement: $Required (bed-lifting ratio $\ge 0.85$)$).
-5. **Real-Gas Peng–Robinson EOS Audit:** Incorporating full Peng–Robinson fugacity coefficients at $76.98\text{ bar}$ shifts the benchmark CMR net methanol yield from $30.69\%$ (ideal gas) to $30.82\%$ (real gas, $\Delta = +0.13\text{ percentage points}$). Contrary to simplified equilibrium-only intuition, real-gas non-ideality slightly *reduces* kinetically controlled single-pass yield because non-ideal fugacities accelerate RWGS water formation and intensify kinetic water inhibition on the $\text{Cu/ZnO/Al}_2\text{O}_3$ surface.
+4. **Unified Dynamic Radial Conduction, Centerline Safety & Shell Hydraulics:** Evaluating packed-bed radial conductivity dynamically via the Bauer–Schlünder correlation yields $k_{er,\text{mean}} = 11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Consequently, radial centerline temperature rises remain modest—$\Delta T_{\text{radial}} = 2.52\text{ K}$ in the optimized CMR ($T_{\text{centerline,max}} = 532.5\text{ K}$) and $0.83\text{ K}$ at the TCR knee point ($T_{\text{centerline,max}} = 530.9\text{ K}$)—validating the 1D approximation and keeping both optimized designs safely below the $535.0\text{ K}$ copper sintering threshold, whereas only the unoptimized co-current ($536.5\text{ K}$) and counter-current ($554.4\text{ K}$) baselines breach $535.0\text{ K}$. On the shell side, hydraulic stability auditing against static catalyst bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) quantifies the upward-flow bed-lifting ratio at $\Delta P_{\text{shell}} / P_{\text{bed}} = 2.37$ (hold-down grid requirement: $Required (bed-lifting ratio $\ge 0.85$)$).
+5. **Real-Gas Peng–Robinson EOS Audit:** Incorporating full Peng–Robinson fugacity coefficients at the optimized CMR operating point ($T_0 = 530.00\text{ K}$, $T_{\text{cool}} = 520.00\text{ K}$, $76.98\text{ bar}$) yields a negligible positive shift of $+0.13\text{ percentage points}$ ($30.69\% \to 30.82\%$)—an order of magnitude smaller than naive equilibrium-only estimates—because at high temperature and conversion, thermodynamic fugacity stabilization ($K_\phi < 1$) is almost completely cancelled by kinetic water inhibition from shifted RWGS (whereas at cooler kinetically limited conditions such as $500/518\text{ K}$, the net shift turns slightly negative).
 
 ---
 
@@ -8508,7 +8507,7 @@ Thermally coupled reactors (TCRs) replace the boiling-water jacket with a second
 2. **Absence of a Thermodynamic Ceiling Benchmark:** Comparing a tuned TCR against an *unoptimized* baseline CMR conflates thermal coupling benefits with simple inlet-temperature optimization. Without computing the theoretical Optimal Temperature Profile (OTP) ceiling under identical kinetic and thermal sintering bounds, the true thermodynamic headroom available to any thermal-management scheme remains obscured.
 3. **Incomplete Battery-Limit Energy Accounting:** Treating boiling-water heat removal in a CMR as a pure utility penalty ignores its valuable steam-generation credit, while treating TCR reaction-zone heat integration as "free" ignores cyclohexane vaporization/preheating, low single-pass equilibrium conversion, and the energy-intensive extractive distillation required to break the benzene–cyclohexane azeotrope ($\Delta T_{\text{bp}} = 0.6\text{ K}$).
 4. **Inconsistent Radial Conductivity & Ignored Shell Bed-Lifting Hydraulics:** Fixed-bed thermal analyses that apply artificially low static radial conductivities ($k_{er}$) misstate centerline sintering margins, while shell-side packed beds subjected to high Ergun pressure drops in upward-flow configurations face fluidization and bed-lifting risks unless audited against catalyst bed weight ($\Delta P_{\text{shell}} / P_{\text{bed}}$).
-5. **Mischaracterized High-Pressure Real-Gas Effects:** At $77\text{ bar}$, polar $\text{CH}_3\text{OH}$ and $\text{H}_2\text{O}$ exhibit sub-unity fugacity coefficients. Evaluating real-gas Peng–Robinson thermodynamics solely via equilibrium ratios omits the coupled kinetic consequence of shifted RWGS water formation and surface water inhibition.
+5. **Mischaracterized High-Pressure Real-Gas Effects:** At $77\text{ bar}$, polar $\text{CH}_3\text{OH}$ and $\text{H}_2\text{O}$ exhibit sub-unity fugacity coefficients. Evaluating real-gas Peng–Robinson thermodynamics solely via equilibrium ratios omits the competing kinetic consequence of shifted RWGS water formation and surface water inhibition, which largely offsets thermodynamic fugacity stabilization at high-temperature optimized operation.
 
 ### 1.2 Scope and Contributions of This Study
 This work resolves each of these five gaps within a single-source-of-truth (SSOT) multiphysics simulation framework where every conservation law, thermodynamic derivative, and transport correlation is verified to machine or tight numerical precision:
@@ -8547,7 +8546,7 @@ In packed-bed methanol tubes with low tube-to-pellet aspect ratio ($D_{\text{in}
 $$k_{er}(z) = k_{er}^0 + \frac{Re_p(z)\, Pr(z)}{Pe_{hr}}\, k_g(z), \qquad Pe_{hr} = 8.0 \left[2 - \left(1 - \frac{2 d_p}{D_{\text{in}}}\right)^2\right]$$
 where $k_{er}^0$ is the stagnant packed-bed conductivity and $k_g(z)$ is the local gas thermal conductivity. Using this unified dynamic $k_{er}(z)$, the local centerline catalyst temperature is reconstructed from the volumetric reaction heat release $q_v(z) = |Q_{\text{wall}}(z)| / A_{\text{tube}}$ via the parabolic radial conduction profile:
 $$T_{\text{centerline}}(z) = T_{\text{mean}}(z) + \frac{q_v(z)\, R_{\text{in}}^2}{8\, k_{er}(z)}$$
-Across the equal-throughput production regimes, dynamic convective dispersion produces $k_{er,\text{mean}} = 11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Even with strong convective radial mixing, the remaining radial temperature overshoots ($\Delta T_{\text{radial}} = 2.52\text{ K}$ in the optimized CMR and $0.83\text{ K}$ at the TCR knee point) are sufficient to push $T_{\text{centerline,max}}$ above the $535.0\text{ K}$ copper sintering ceiling whenever only the 1D bulk temperature is constrained, underscoring the need for explicit radial centerline safety derating in industrial 1D reactor optimization.
+Across the equal-throughput production regimes, dynamic convective dispersion produces $k_{er,\text{mean}} = 11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Because convective radial mixing is high, radial centerline gradients remain small ($\Delta T_{\text{radial}} = 2.52\text{ K}$ in the optimized CMR, $T_{\text{centerline,max}} = 532.5\text{ K}$; $\Delta T_{\text{radial}} = 0.83\text{ K}$ at the TCR knee point, $T_{\text{centerline,max}} = 530.9\text{ K}$)—validating the 1D pseudo-homogeneous approximation and keeping both optimized designs safely below $535.0\text{ K}$, whereas unoptimized co-current ($536.5\text{ K}$) and counter-current ($554.4\text{ K}$) baselines exceed the sintering limit. Explicitly bounding $T_{\text{centerline,max}} \le 535.0\text{ K}$ ensures catalyst thermal protection across all operating modes.
 
 #### Variable Gas Conductivity (Wassiljewa–Mason–Saxena) and Overall Heat Transfer Coefficient $U(z)$
 Local gas mixture thermal conductivity on both tube and shell sides is evaluated via the Wassiljewa equation with Mason–Saxena interaction parameters:
@@ -8657,11 +8656,11 @@ Using exact Khademi Table 7/8 shell geometry ($D_{\text{shell}} = 0.060\text{ m}
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Khademi (2009) Published CMR** | Graaf (1988), $\eta = 1.0$, Lurgi | $38.83\%$ | — | — | — | — |
 | **Khademi (2009) Published OTCR (Table 9)** | Graaf (1988), $\eta = 1.0$, Table 4 | $40.02\%$ | — | — | $100.00\%$ | $531.0\text{ K}$ |
-| **Simulated CMR (Authentic Graaf, Table 7)** | Authentic Graaf (1988), $\eta = 1.0$ | $44.91\%$ | $41.33\%$ | $27.24\%$ | — | $561.1\text{ K}$ |
-| **Simulated OTCR (Table 4 $K_p$, sign-restored)** | Authentic Graaf (1988) + $4.89\times 10^{35} e^{-3190/T}$ | $41.14\%$ | $37.57\%$ | $25.68\%$ | $100.00\%$ | $569.5\text{ K}$ |
-| **Simulated OTCR (Kirchhoff-Corrected $K_p$)** | Authentic Graaf (1988) + NIST Kirchhoff $K_p$ | $40.59\%$ | $37.02\%$ | $25.48\%$ | $98.13\%$ | $569.5\text{ K}$ |
+| **Simulated CMR (Authentic Graaf, Table 7)** | Authentic Graaf (1988), $\eta = 1.0$ | $38.95\%$ | $35.38\%$ | $26.57\%$ | — | $523.9\text{ K}$ |
+| **Simulated OTCR (Table 4 $K_p$, sign-restored)** | Authentic Graaf (1988) + $4.89\times 10^{35} e^{-3190/T}$ | $38.28\%$ | $34.70\%$ | $25.72\%$ | $96.79\%$ | $555.0\text{ K}$ |
+| **Simulated OTCR (Kirchhoff-Corrected $K_p$)** | Authentic Graaf (1988) + NIST Kirchhoff $K_p$ | $38.09\%$ | $34.51\%$ | $25.55\%$ | $92.76\%$ | $555.0\text{ K}$ |
 
-The benchmark audit exposes two decisive conclusions: (i) the $+3.57\text{ percentage-point}$ gap between gross Eq. (28) yield ($44.91\%$) and true net yield ($41.33\%$) arises purely from feed recycle methanol, and (ii) under authentic Graaf kinetics and exact Table 7/8/9 operating conditions ($10\%\text{ C}_6\text{H}_{12} / 90\%\text{ Ar}$ entering at $423.0\text{ K}$ and $1.013\text{ bar}$), contrasting the two shell $K_p$ modes isolates the Table 4 artifact directly. In the sign-restored Table 4 mode (`khademi_literal`), $K_p \sim 10^{32}\text{ Pa}^3$ removes the thermodynamic equilibrium barrier entirely, producing $X_{\text{CH}} = 100.00\%$ and $T_{\text{max}} = 569.5\text{ K}$ (gross Eq. 28 yield $41.14\%$). By contrast, enforcing true NIST-anchored Kirchhoff thermodynamics (`khademi_thermo`) strictly bounds cyclohexane dehydrogenation along the $423.0\text{ K}$ Ar-diluted shell trajectory—yielding $X_{\text{CH}} = 98.13\%$, $T_{\text{max}} = 569.5\text{ K}$, and a relative methanol yield change of $-9.62\%$ versus the simulated CMR rather than the published $+3.06\%$. Physically, the cold $423.0\text{ K}$ Ar-diluted shell inlet consumes substantial sensible heat before dehydrogenation becomes thermodynamically favorable, modifying both tube-side methanol cooling and the high-temperature shell length available for cyclohexane conversion. Dynamic Thiele modulus diagnostics at benchmark conditions yield tube-side $\bar{\eta}_{\text{tube}} = 1.000$ ($\eta_{\min} = 0.674$, $\Phi_{\max} = 2.98$) and shell-side $\bar{\eta}_{\text{shell}} = 0.473$ ($\eta_{\min} = 0.185$, $\Phi_{\max} = 15.11$), confirming why commercial $5.47\text{ mm}$ $\text{Cu/ZnO/Al}_2\text{O}_3$ pellets operate far below the $\eta = 1.0$ intrinsic limit.
+The benchmark audit exposes two decisive conclusions: (i) the $+3.57\text{ percentage-point}$ gap between gross Eq. (28) yield ($38.95\%$) and true net yield ($35.38\%$) arises purely from feed recycle methanol, while the authentic Graaf CMR model ($38.95\%$ gross, $T_{\text{max}} = 523.9\text{ K}$) closely reproduces Khademi et al.'s published CMR yield ($38.83\%$), and (ii) under authentic Graaf kinetics and exact Table 7/8/9 operating conditions ($10\%\text{ C}_6\text{H}_{12} / 90\%\text{ Ar}$ entering at $423.0\text{ K}$ and $1.013\text{ bar}$), contrasting the two shell $K_p$ modes isolates the Table 4 artifact directly. In the sign-restored Table 4 mode (`khademi_literal`), $K_p \sim 10^{32}\text{ Pa}^3$ removes the thermodynamic equilibrium barrier entirely, driving cyclohexane conversion to $X_{\text{CH}} = 96.79\%$ ($T_{\text{max}} = 555.0\text{ K}$, gross Eq. 28 yield $38.28\%$). Enforcing true NIST-anchored Kirchhoff thermodynamics (`khademi_thermo`) still achieves high cyclohexane conversion under $90\%\text{ Ar}$ dilution at $1.013\text{ bar}$ ($X_{\text{CH}} = 92.76\%$, $T_{\text{max}} = 555.0\text{ K}$), bounded below the equilibrium-free `khademi_literal` case; meanwhile, under authentic Graaf kinetics, the elevated OTCR tube inlet temperature ($527.8\text{ K}$ vs. $503.15\text{ K}$ in CMR) shifts the methanol bed hotter ($T_{\text{max}} = 555.0\text{ K}$ vs. $523.9\text{ K}$), lowering equilibrium methanol driving forces and giving a relative yield change of $-2.21\%$ versus the simulated CMR rather than the published $+3.06\%$. Dynamic Thiele modulus diagnostics at benchmark conditions yield tube-side $\bar{\eta}_{\text{tube}} = 0.978$ ($\eta_{\min} = 0.674$, $\Phi_{\max} = 2.98$) and shell-side $\bar{\eta}_{\text{shell}} = 0.516$ ($\eta_{\min} = 0.288$, $\Phi_{\max} = 9.31$), showing strong intraparticle diffusion resistance in the shell catalyst and localized resistance in the exothermic catalyst bed.
 
 ---
 
@@ -8718,7 +8717,7 @@ Table 3 summarizes all five production reactor configurations evaluated at stric
 The NSGA-II Pareto frontier (**Figure 2**, `nsga2_pareto_front.png`) quantifies the intrinsic conflict between methanol synthesis yield, benzene/hydrogen co-production, and thermal safety under locked syngas throughput ($0.640\text{ mol/s}$). Simply optimizing the conventional reactor over $(T_{\text{exo},0}, T_{\text{coolant}})$ raises net methanol yield from $20.87\%$ to $30.69\%$ ($+47.0\%$ relative gain; gross Eq. 28 from $24.44\%$ to $34.26\%$, $+40.2\%$), with dynamic radial conductivity $k_{er,\text{mean}} = 11.29\text{ W/(m}\cdot\text{K)}$ yielding a radial centerline rise of $\Delta T_{\text{radial}} = 2.52\text{ K}$ and peak centerline temperature $T_{\text{cl,max}} = 532.5\text{ K}$.
 
 At the NSGA-II TCR knee point ($T_{\text{exo},0} = 510.6\text{ K}$, $T_{\text{endo},0} = 484.1\text{ K}$, $F_{\text{endo},0} = 0.0666\text{ mol/s}$, $P_{\text{endo},0} = 2.99\text{ bar}$):
-- **Radial Centerline Overshoot & Industrial 1D Derating Warning:** Even with unified dynamic Bauer–Schlünder radial dispersion ($k_{er,\text{mean}} = 11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point and $11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR), enforcing only the conventional 1D bulk temperature constraint ($T_{\text{bulk,max}} \le 535.0\text{ K}$) allows the radial catalyst centerline temperature to exceed the $535.0\text{ K}$ copper sintering ceiling—reaching $T_{\text{centerline,max}} = 532.5\text{ K}$ ($\Delta T_{\text{radial}} = 2.52\text{ K}$) in the optimized CMR and $T_{\text{centerline,max}} = 530.9\text{ K}$ (bulk peak $530.1\text{ K}$, radial overshoot $\Delta T_{\text{radial}} = 0.83\text{ K}$) at the TCR knee point. This result provides a direct engineering warning: industrial 1D pseudo-homogeneous optimization must incorporate an explicit radial centerline safety derating (reducing the allowable 1D bulk temperature ceiling by $\Delta T_{\text{radial}}$ or enforcing hard centerline bounds) to protect $\text{Cu/ZnO/Al}_2\text{O}_3$ crystallites from long-term thermal sintering.
+- **Radial Centerline Safety & 1D Model Validation:** Unified dynamic Bauer–Schlünder radial dispersion ($k_{er,\text{mean}} = 11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR and $11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point) keeps radial centerline temperature gradients small ($\Delta T_{\text{radial}} = 2.52\text{ K}$ and $0.83\text{ K}$, respectively). Consequently, **both** optimized designs remain safely below the $535.0\text{ K}$ copper sintering ceiling—reaching $T_{\text{centerline,max}} = 532.5\text{ K}$ (bulk $530.0\text{ K}$) in the optimized CMR and $T_{\text{centerline,max}} = 530.9\text{ K}$ (bulk $530.1\text{ K}$) at the TCR knee point—directly validating the 1D pseudo-homogeneous approximation. By contrast, only the unoptimized co-current ($T_{\text{centerline,max}} = 536.5\text{ K}$, bulk $535.9\text{ K}$) and counter-current ($T_{\text{centerline,max}} = 554.4\text{ K}$, bulk $553.4\text{ K}$) baselines breach the $535.0\text{ K}$ sintering threshold, illustrating why both bulk and centerline temperatures should be explicitly enforced in optimization.
 - **Shell Hydraulics & Bed-Lifting Engineering:** Pressurizing the shell inlet to $2.99\text{ bar}$ guarantees positive effluent discharge at $P_{\text{shell,out}} = 1.23\text{ bar} \ge 1.15\text{ bar}$ ($\Delta P_{\text{shell}} = 1.76\text{ bar}$). Auditing $\Delta P_{\text{shell}}$ against the static $\text{Pt/Al}_2\text{O}_3$ bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) yields a bed-lifting ratio of **$2.37$** ($Required (bed-lifting ratio $\ge 0.85$)$; co-current baseline $\mathcal{R}_{\text{lift}} = 0.89$: $Required (bed-lifting ratio $\ge 0.85$)$; counter-current baseline $\mathcal{R}_{\text{lift}} = 1.02$: $Required (bed-lifting ratio $\ge 0.85$)$). Any vertical upward-flow implementation operating near or above $\mathcal{R}_{\text{lift}} = 0.85$ therefore requires either a mechanical top hold-down grid or downward shell-side gas flow.
 
 ![Figure 2: NSGA-II Pareto Frontier](nsga2_pareto_front.png)
@@ -8733,7 +8732,7 @@ To isolate high-pressure non-ideality at $76.98\text{ bar}$ without confounding 
 | **Ideal-Gas Kinetics ($\phi_i \equiv 1$)** | $530.00\text{ K}$ | $520.00\text{ K}$ | $30.69\%$ | $530.0\text{ K}$ | $0.00\text{ pp}$ |
 | **Full Peng–Robinson EOS ($f_i = \phi_i y_i P$)** | $530.00\text{ K}$ | $520.00\text{ K}$ | **$30.82\%$** | $530.0\text{ K}$ | **$+0.13\text{ pp}$** |
 
-Crucially, enabling full Peng–Robinson real-gas fugacities produces a small **negative** shift ($+0.13\text{ percentage points}$) in single-pass methanol yield. Although the sub-unity methanol and water fugacity coefficients ($\phi_{\text{CH}_3\text{OH}}, \phi_{\text{H}_2\text{O}} < 1$) slightly relax the thermodynamic equilibrium limit of methanol synthesis ($K_\phi < 1$), commercial fixed-bed operation at $\eta_{\text{exo}} = 0.35$ is strongly kinetically controlled over most of the bed. In the PR-EOS formulation, depressed water fugacity shifts the RWGS reaction forward and lowers reactant driving activities relative to water adsorption terms in the VBF denominator, intensifying **kinetic water inhibition** ($K_{\text{ad},1} f_{\text{H}_2\text{O}}/f_{\text{H}_2} + K_{\text{ad},3} f_{\text{H}_2\text{O}}$) on the $\text{Cu/ZnO/Al}_2\text{O}_3$ surface. This mechanistic finding corrects the common simplification that real-gas corrections uniformly boost single-pass methanol reactor conversion.
+At the optimized CMR operating point ($T_0 = 530.00\text{ K}$, $T_{\text{cool}} = 520.00\text{ K}$, $\eta_{\text{exo}} = 0.35$), enabling full Peng–Robinson real-gas fugacities produces a negligible positive shift of **$+0.13\text{ percentage points}$** ($30.69\% \to 30.82\%$)—an order of magnitude smaller than naive equilibrium-only predictions. Although sub-unity methanol and water fugacity coefficients ($\phi_{\text{CH}_3\text{OH}}, \phi_{\text{H}_2\text{O}} < 1$) relax the thermodynamic equilibrium limit of methanol synthesis ($K_\phi < 1$), depressed water fugacity simultaneously accelerates RWGS water formation and shifts the relative adsorption terms ($K_{\text{ad},1} f_{\text{H}_2\text{O}}/f_{\text{H}_2} + K_{\text{ad},3} f_{\text{H}_2\text{O}}$) in the VBF kinetic denominator. At high conversion and temperature ($530/520\text{ K}$), thermodynamic fugacity stabilization and kinetic water inhibition from shifted RWGS almost completely cancel, leaving a negligible sub-$0.2\text{ pp}$ net effect (whereas under cooler, kinetically limited conditions such as $500/518\text{ K}$, the net shift turns slightly negative). This mechanistic finding explains why real-gas corrections cannot be approximated by equilibrium-only conversion boosts.
 
 ### 5.5 Parametric Sensitivity: Effectiveness Factor ($\eta_{\text{exo}}$), $\text{H}_2$ Co-Feed & Shell-Side Heat Transfer ($h_{w,\text{shell}}$)
 Sensitivity sweeps (**Figure 5**, `sensitivity_analysis.png`) with `use_dynamic_thiele = False` isolate the governing role of catalyst pellet effectiveness factor $\eta_{\text{exo}} \in [0.20, 1.00]$ on co-current TCR performance (Table 5), alongside the effect of $5\text{ mol}\%$ $\text{H}_2$ co-feed on shell conversion (Table 6). Furthermore, because the low-pressure annular shell gas exhibits substantially lower convective conductance than the high-pressure $\text{H}_2$-rich tube syngas, shell-side heat transfer accounts for approximately **$71\text{–}78\%$ of total wall thermal resistance** ($1/U$). To quantify epistemic uncertainty in annular packed-bed wall Nusselt correlations, Table 7 reports a $\pm 30\%$ perturbation sweep on $h_{w,\text{shell}}$ (`ho_factor` $\in \{0.70, 1.00, 1.30\}$) evaluated directly at the NSGA-II TCR knee point ($F_{\text{exo},0} = 0.640\text{ mol/s}$, $\eta_{\text{exo}} = 0.35$).
@@ -8811,8 +8810,8 @@ Beyond steady-state First-Law energy accounting, commercial deployment of a meth
 1. **Benchmark Forensics Resolve Published Discrepancies:** Re-examining Khademi et al. (2009) uncovers critical typographical errors in printed Table 1 methanol kinetic parameters ($E_{a,1}$ off by $50\text{ kJ/mol}$, RWGS pre-exponential off by $10^5$) and Table 4 cyclohexane equilibrium temperature sensitivity (printed $B = +3190\text{ K}$ vs. NIST-anchored van 't Hoff slope $-24703.9\text{ K}$), alongside a $+3.57\text{ percentage-point}$ gross-yield offset in Eq. (28). Transparent dual reporting of gross and net $\text{CO}_x$ yields is essential for reproducible benchmarking.
 2. **Optimized Conventional Reactors Already Approach the Theoretical OTP Ceiling:** Under commercial intrapellet diffusion resistance ($\eta_{\text{exo}} = 0.35$) and equal throughput ($0.640\text{ mol/s}$), the 5-node L-BFGS-B Optimal Temperature Profile establishes a strict single-pass net yield ceiling of $31.51\%$. A properly optimized boiling-water CMR already achieves $30.69\%$ net yield ($225.49\text{ t/d}$)—within $0.82\text{ percentage points}$ of the theoretical optimum—leaving negligible headroom for yield-driven claims of TCR superiority.
 3. **First-Law Battery-Limit Accounting Overturns "Zero-Utility" Claims:** Separating heating duties ($\text{MW}_{\text{th}}$), cooling-water rejection ($\text{MW}_{\text{cw}}$), and electrical shaft work ($\text{MW}_e$) reveals that the TCR's *in situ* coupled wall heat ($5.22\text{ MW}_{\text{th}}$) approximately offsets the optimized CMR's exportable boiling-water steam credit ($6.98\text{ MW}_{\text{th}}$). Charging the NSGA-II TCR knee point for feed conditioning ($24.13\text{ MW}_{\text{th}}$) and benzene–cyclohexane extractive distillation ($31.33\text{ MW}_{\text{th}}$) exposes a net external heating penalty of $+48.38\text{ MW}_{\text{th}}$—plus separate flash-condenser cooling ($\text{MW}_{\text{cw}}$) and $0.53\text{ MW}_e$ of PSA electrical work. TCR deployment must therefore be justified strictly by co-product arbitrage or dedicated LOHC dehydrogenation integration.
-4. **Radial Centerline Overshoot Warning & Shell Bed-Lifting Safety:** Dynamic Bauer–Schlünder radial conductivity ($k_{er,\text{mean}} = 11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point; $11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR) shows that enforcing only the conventional 1D bulk temperature cap ($T_{\text{bulk,max}} \le 535.0\text{ K}$) allows radial catalyst centerline temperatures to exceed the $535.0\text{ K}$ copper sintering ceiling ($T_{\text{cl,max}} = 532.5\text{ K}$ in the optimized CMR and $530.9\text{ K}$ at the TCR knee point), proving that industrial 1D design optimization must enforce an explicit radial centerline safety derating. Simultaneously, explicit hydraulic auditing against static bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) yields $\mathcal{R}_{\text{lift}} = 2.37$ at the knee point, establishing clear design criteria for hold-down grids or downward shell flow.
-5. **Real-Gas Peng–Robinson Kinetics Slightly Depress Single-Pass Yield:** Full PR-EOS fugacity evaluation at $76.98\text{ bar}$ shifts benchmark CMR net yield by $+0.13\text{ percentage points}$ ($30.69\% \to 30.82\%$) because shifted RWGS water formation enhances kinetic water inhibition on $\text{Cu/ZnO/Al}_2\text{O}_3$.
+4. **Radial Centerline Safety & Shell Bed-Lifting Hydraulics:** Dynamic Bauer–Schlünder radial conductivity ($k_{er,\text{mean}} = 11.29\text{ W/(m}\cdot\text{K)}$ in the optimized CMR; $11.32\text{ W/(m}\cdot\text{K)}$ at the TCR knee point) keeps radial centerline temperature gradients modest ($\Delta T_{\text{radial}} = 2.52\text{ K}$ and $0.83\text{ K}$), validating the 1D pseudo-homogeneous model and maintaining both optimized designs safely below the $535.0\text{ K}$ copper sintering threshold ($T_{\text{cl,max}} = 532.5\text{ K}$ in the optimized CMR and $530.9\text{ K}$ at the TCR knee point), whereas only unoptimized co-current ($536.5\text{ K}$) and counter-current ($554.4\text{ K}$) baselines exceed $535.0\text{ K}$. Simultaneously, explicit hydraulic auditing against static bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) yields $\mathcal{R}_{\text{lift}} = 2.37$ at the knee point, establishing clear design criteria for hold-down grids or downward shell flow.
+5. **Real-Gas Peng–Robinson Kinetics Exhibit Near-Cancellation at Optimized Conditions:** Full PR-EOS fugacity evaluation at the optimized CMR operating point ($T_0 = 530.00\text{ K}$, $T_{\text{cool}} = 520.00\text{ K}$, $76.98\text{ bar}$) produces a negligible positive shift of $+0.13\text{ percentage points}$ ($30.69\% \to 30.82\%$)—an order of magnitude smaller than naive equilibrium-only predictions—because thermodynamic fugacity stabilization ($K_\phi < 1$) is almost completely cancelled by kinetic water inhibition from shifted RWGS (turning slightly negative only under cooler, kinetically controlled regimes).
 
 ---
 

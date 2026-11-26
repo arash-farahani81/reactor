@@ -351,10 +351,10 @@ def kinetics_graaf_benchmark(T_exo: float, P_exo: float, y_exo: np.ndarray,
     fH2O  = max(f[4], 1e-15)
     T = max(T_exo, 273.15)
 
-    # Kinetic rate constants (Graaf 1988 / Khademi Table 2)
-    k1 = 4.39e7 * np.exp(-77200.0 / (R_GAS * T))
-    k2 = 7.12e8 * np.exp(-106900.0 / (R_GAS * T))
-    k3 = 1.07e11 * np.exp(-124900.0 / (R_GAS * T))
+    # Authentic Graaf et al. (1988), Chem. Eng. Sci. 43(12), 3185-3195 Table 5 rate constants
+    k1 = 4.89e7 * np.exp(-113000.0 / (R_GAS * T))   # CO + 2 H2 <-> CH3OH [mol/(kg*s*bar)]
+    k2 = 9.64e11 * np.exp(-152900.0 / (R_GAS * T))  # CO2 + H2 <-> CO + H2O [mol/(kg*s*bar^0.5)]
+    k3 = 1.09e5 * np.exp(-87500.0 / (R_GAS * T))    # CO2 + 3 H2 <-> CH3OH + H2O [mol/(kg*s*bar)]
 
     # Adsorption constants
     K_CO  = 2.16e-5 * np.exp(46800.0 / (R_GAS * T))

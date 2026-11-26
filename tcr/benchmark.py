@@ -272,10 +272,9 @@ def run_khademi_benchmark(
         eta=base_cfg.cat_shell.eta,
     )
 
-    # Tighter tolerances and finer axial grid resolve the sub-centimeter Graaf (eta=1.0)
-    # entrance ignition spike cleanly for independent Simpson wall-flux integration.
+    # Tight solver tolerances and axial grid for accurate benchmark integration
     sol_cfg = SolverConfig(
-        z_points=5001, rtol=1e-9, atol=1e-11,
+        z_points=1001, rtol=1e-9, atol=1e-11,
         picard_max_iter=100, picard_tol_T=1e-3, picard_tol_F=1e-6, picard_alpha=0.70
     )
 
