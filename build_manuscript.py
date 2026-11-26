@@ -379,6 +379,7 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "tcr_nsga2_optimum.X_CO2": f"{float(_require(knee, 'X_CO2', 'tcr_nsga2_optimum.X_CO2')):.2f}",
         "tcr_nsga2_optimum.X_COx": f"{float(_require(knee, 'X_COx', 'tcr_nsga2_optimum.X_COx')):.2f}",
         "tcr_nsga2_optimum.X_CH": f"{float(_require(knee, 'X_CH', 'tcr_nsga2_optimum.X_CH')):.2f}",
+        "tcr_nsga2_optimum.Benzene_rate_plant": f"{float(_require(knee, 'Benzene_rate_plant', 'tcr_nsga2_optimum.Benzene_rate_plant')):.2f}",
         "tcr_nsga2_optimum.daily_benzene_ton": f"{float(_require(knee, 'daily_benzene_ton', 'tcr_nsga2_optimum.daily_benzene_ton')):.2f}",
         "tcr_nsga2_optimum.daily_h2_ton": f"{float(_require(knee, 'daily_h2_ton', 'tcr_nsga2_optimum.daily_h2_ton')):.2f}",
         "tcr_nsga2_optimum.dP_tube": f"{float(_require(knee, 'dP_tube', 'tcr_nsga2_optimum.dP_tube')):.2f}",
@@ -510,6 +511,11 @@ def validate_latex_syntax(rendered: str) -> None:
                 raise ValueError(
                     f"Rendered manuscript has unescaped '%' in inline math on line {line_idx}: '${block}$'"
                 )
+        outside_math = re.sub(r"\$[^\$\n]+\$", " ", line_inline)
+        if re.search(r"\\(?:ge|le|text|mathcal|approx|times|Delta|eta|phi)\b", outside_math):
+            raise ValueError(
+                f"Rendered manuscript has LaTeX math command outside '$' delimiters (possible nested '$') on line {line_idx}: {line_str.strip()}"
+            )
 
 
 def render_manuscript(

@@ -417,7 +417,7 @@ def build_section_5():
     ]
 
     parts.append("## 2. Table 5.1: Axial Profiles Across All 5 Reactor Cases (Sampled at 15 Axial Nodes)")
-    parts.append("Represents Figure 1 (`tcr_multiphysics_profiles.png`), Figure 3 (`reactor_results.png`), and Figure 4 (`comparison_coupled_vs_conventional.png`).\n")
+    parts.append("Represents Figure 1 (`reactor_results.png`), Figure 2 (`tcr_multiphysics_profiles.png`), and Figure 3 (`comparison_coupled_vs_conventional.png`).\n")
     parts.append("| Axial $z$ (m) | Reactor Case | $T_{\\text{tube}}$ (K) | $T_{\\text{shell}}$ (K) | $P_{\\text{tube}}$ (bar) | $P_{\\text{shell}}$ (bar) | $X_{\\text{CO}_2}$ (%) | $Y_{\\text{MeOH}}$ (%) | $X_{\\text{CH}}$ (%) | $U$ (W/(m$^2$·K)) |")
     parts.append("|---|---|---|---|---|---|---|---|---|---|")
 
@@ -538,7 +538,7 @@ def build_section_5():
 
     # 5. Table 5.4: NSGA-II Pareto Optimal Frontier & Sensitivity Tornado
     parts.append("## 5. Table 5.4: Multi-Objective NSGA-II Pareto Frontier & Parametric Sensitivity Tables")
-    parts.append("Represents Figure 2 (`nsga2_pareto_front.png`) and Figure 5 (`sensitivity_analysis.png`).\n")
+    parts.append("Represents Figure 4 (`nsga2_pareto_front.png`) and Figure 5 (`sensitivity_analysis.png`).\n")
 
     parts.append("### 5.4a: Representative Non-Dominated Solutions along the 3D Pareto Frontier")
     parts.append("| Point Description | $T_{\\text{exo},0}$ (K) | $T_{\\text{endo},0}$ (K) | $F_{\\text{endo},0}$ (mol/s) | $P_{\\text{endo},0}$ (bar) | $F_{\\text{exo},0}$ (mol/s) | MeOH Yield (%) | Benzene (mol/s) | $\\Delta T_{\\text{hot}}$ (K) | Peak $T$ (K) |")

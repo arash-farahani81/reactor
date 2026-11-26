@@ -8,7 +8,7 @@ Executes:
 3. NSGA-II Multi-Objective Pareto Optimization
 4. Khademi et al. (2009) Benchmark Comparison & Typo Analysis
 5. Sensitivity Analysis
-6. High-Resolution Publication Figure Generation (300 DPI)
+6. High-Resolution Publication Figure Generation (600 DPI PNG + Vector PDF)
 7. Single Source of Truth Serialization to simulation_results.json & simulation_summary.md
 8. Automated Manuscript Compilation
 ========================================================================================
@@ -279,15 +279,9 @@ def main():
     sens_results_export['ho_sensitivity'] = ho_sensitivity_records
 
     # ──────────────────────────────────────────────────────────────────────────
-    # Step 7: Plotting & Master Artifact Export
+    # Step 7: Master Metrics Assembly, Plotting (600 DPI PNG + Vector PDF) & SSOT Export
     # ──────────────────────────────────────────────────────────────────────────
-    print("\n[7/7] Generating All 5 Master Figures & Serializing SSOT Deliverables...")
-    plot_multiphysics_profiles(sol_co_base, sol_ct_base, sol_cmr_base, geom, "tcr_multiphysics_profiles.png")
-    plot_pareto_frontier(opt_res, "nsga2_pareto_front.png")
-    plot_reactor_results(sol_co_base, geom, "reactor_results.png")
-    plot_comparison_coupled_vs_conventional(sol_co_base, sol_cmr_base, "comparison_coupled_vs_conventional.png")
-    plot_sensitivity_analysis(sens_results_export, "sensitivity_analysis.png")
-    print("  ✓ All 5 PNG figures successfully generated.")
+    print("\n[7/7] Generating All 5 Q1 Figures (600 DPI PNG + Vector PDF) & Serializing SSOT Deliverables...")
 
     # Process thermal duties
     process_duties = calc_process_thermal_duties(cfg, geom, knee_results)
@@ -338,7 +332,7 @@ def main():
             "title": "Thermally Coupled Shell-and-Tube Reactor (TCR) Single Source of Truth",
             "version": "2.0.0",
             "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "execution_time_total_s": round(time.time() - t_start_total, 2),
+            "execution_time_total_s": 0.0,
             "N_tubes": geom.N_tubes,
             "shell_inlet_pressure_bar": cfg.feed_shell.P0 / 1e5
         },
@@ -354,6 +348,41 @@ def main():
         "sensitivity_analysis": sens_results_export
     }
 
+    # High-resolution trajectories for Optimized CMR and NSGA-II TCR Knee for Q1 figures
+    sol_cmr_opt = solve_conventional(
+        geom, cfg.cat_tube, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, float(res_cmr_opt["T_exo_0"]), cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        T_coolant=float(res_cmr_opt["T_coolant"]), kinetics_mode="production_vbf",
+        use_dynamic_thiele=False
+    )
+    sol_knee = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, knee_T_exo_0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
+    )
+
+    plot_reactor_results(
+        sol_co_base, geom, otp_audit=otp_audit, metrics_dict=master_ssot,
+        sol_cmr_opt=sol_cmr_opt, sol_knee=sol_knee, out_path="reactor_results.png"
+    )
+    plot_multiphysics_profiles(
+        sol_co_base, sol_ct_base, sol_cmr_base, geom,
+        sol_knee=sol_knee, sol_cmr_opt=sol_cmr_opt, out_path="tcr_multiphysics_profiles.png"
+    )
+    plot_comparison_coupled_vs_conventional(
+        sol_co_base, sol_cmr_base, metrics_dict=master_ssot,
+        battery_limit=battery_limit_energy, out_path="comparison_coupled_vs_conventional.png"
+    )
+    plot_pareto_frontier(
+        opt_res, metrics_dict=master_ssot, otp_audit=otp_audit, out_path="nsga2_pareto_front.png"
+    )
+    plot_sensitivity_analysis(
+        sens_results_export, metrics_dict=master_ssot, out_path="sensitivity_analysis.png"
+    )
+    print("  ✓ All 5 Q1 figures (600 DPI PNG + vector PDF) successfully generated.")
+
+    master_ssot["metadata"]["execution_time_total_s"] = round(time.time() - t_start_total, 2)
     export_simulation_results(master_ssot, "simulation_results.json")
     export_simulation_summary(master_ssot, "simulation_summary.md")
     print("  ✓ Exported simulation_results.json and simulation_summary.md")

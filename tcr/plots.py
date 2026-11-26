@@ -1,350 +1,1082 @@
 """
-Publication-quality plotting module generating all 5 master project figures:
-1. comparison_coupled_vs_conventional.png
-2. reactor_results.png
-3. sensitivity_analysis.png
-4. tcr_multiphysics_profiles.png
-5. nsga2_pareto_front.png
+Q1 Journal Publication Plotting Module (600 DPI PNG + Vector PDF).
+Generates all 5 canonical project figures in root and figures/:
+1. reactor_results.png               - Fig 1: OTP Theoretical Ceiling & PR-EOS Audit (Hero Figure)
+2. tcr_multiphysics_profiles.png     - Fig 2: 6-Panel Multiphysics Axial Profiles
+3. comparison_coupled_vs_conventional.png - Fig 3: First-Law Energy, Centerline Safety & Shell Hydraulics Audit
+4. nsga2_pareto_front.png            - Fig 4: NSGA-II Pareto Front under Thermodynamic Ceilings
+5. sensitivity_analysis.png          - Fig 5: 4-Panel Parametric Sensitivity (incl. h_o +/-30%)
 """
 
-import os
+from pathlib import Path
+from typing import Any, Dict, Optional
 import numpy as np
-import matplotlib.pyplot as plt
 import matplotlib as mpl
+import matplotlib.pyplot as plt
+from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 (registers 3D projection)
 
-# Publication typography & styling
-mpl.rcParams['font.family'] = 'sans-serif'
-mpl.rcParams['font.sans-serif'] = ['DejaVu Sans', 'Arial', 'Helvetica']
-mpl.rcParams['axes.edgecolor'] = '#333333'
-mpl.rcParams['axes.linewidth'] = 1.1
-mpl.rcParams['xtick.direction'] = 'in'
-mpl.rcParams['ytick.direction'] = 'in'
-mpl.rcParams['xtick.major.size'] = 4.5
-mpl.rcParams['ytick.major.size'] = 4.5
+# ------------------------------------------------------------------------------
+# Global Q1 Publication Styling & Colorblind-Safe Okabe-Ito Palette
+# ------------------------------------------------------------------------------
+PALETTE = {
+    "blue": "#0072B2",
+    "vermilion": "#D55E00",
+    "green": "#009E73",
+    "amber": "#E69F00",
+    "purple": "#CC79A7",
+    "charcoal": "#333333",
+    "skyblue": "#56B4E9",
+    "crimson": "#B22222",
+    "gray": "#7F7F7F",
+}
 
-def plot_multiphysics_profiles(sol_co, sol_ct, sol_cv, geom, out_path="tcr_multiphysics_profiles.png"):
-    """Figure 1: Comprehensive 6-panel multiphysics comparison."""
-    fig, axes = plt.subplots(2, 3, figsize=(18, 10), dpi=300)
-    fig.subplots_adjust(top=0.91, bottom=0.08, left=0.07, right=0.93, hspace=0.32, wspace=0.35)
+mpl.rcParams.update({
+    "font.family": "sans-serif",
+    "font.sans-serif": ["DejaVu Sans", "Arial", "Helvetica"],
+    "mathtext.fontset": "dejavusans",
+    "axes.edgecolor": "#333333",
+    "axes.linewidth": 1.0,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.titlesize": 11.5,
+    "axes.titleweight": "bold",
+    "axes.labelsize": 10.5,
+    "xtick.labelsize": 9.5,
+    "ytick.labelsize": 9.5,
+    "legend.fontsize": 9.0,
+    "xtick.direction": "in",
+    "ytick.direction": "in",
+    "xtick.major.size": 4.5,
+    "ytick.major.size": 4.5,
+    "grid.alpha": 0.25,
+    "grid.linestyle": "--",
+    "grid.linewidth": 0.7,
+    "legend.framealpha": 0.92,
+    "legend.edgecolor": "#CCCCCC",
+})
 
-    z = sol_co.t
-    c_exo_co = '#D62828'
-    c_endo_co = '#0077B6'
-    c_exo_ct = '#F77F00'
-    c_endo_ct = '#023E8A'
-    c_conv = '#2B9348'
 
-    # (a) Temperature profiles
+def _save_pub_figure(fig: plt.Figure, out_path: str) -> None:
+    """
+    Save figure at 600 DPI PNG to out_path AND save a matching vector PDF
+    (plus 600 DPI PNG copy when out_path targets root) under figures/.
+    """
+    out_p = Path(out_path)
+    if str(out_p.parent) not in ("", "."):
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    fig.savefig(str(out_p), dpi=600, bbox_inches="tight", facecolor="white")
+
+    fig_dir = Path("figures")
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    pdf_path = fig_dir / f"{out_p.stem}.pdf"
+    fig.savefig(str(pdf_path), format="pdf", bbox_inches="tight", facecolor="white")
+
+    if out_p.parent in (Path(""), Path(".")):
+        fig_png_path = fig_dir / out_p.name
+        fig.savefig(str(fig_png_path), dpi=600, bbox_inches="tight", facecolor="white")
+
+    plt.close(fig)
+
+
+def _style_2d_ax(ax: plt.Axes, grid: bool = True) -> None:
+    """Apply consistent Q1 2D axes styling."""
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    if grid:
+        ax.grid(True, linestyle="--", alpha=0.25, linewidth=0.7)
+
+
+def _style_twinx(ax_right: plt.Axes) -> None:
+    """Ensure right spine is visible and top spine stays hidden on twinx axes."""
+    ax_right.spines["top"].set_visible(False)
+    ax_right.spines["left"].set_visible(False)
+    ax_right.spines["right"].set_visible(True)
+    ax_right.spines["right"].set_edgecolor("#333333")
+    ax_right.spines["right"].set_linewidth(1.0)
+
+
+def _extract_sol_fields(sol: Any) -> Dict[str, Any]:
+    """Safely extract tube and shell arrays regardless of 3- vs 4-species shell state vector."""
+    y = np.asarray(sol.y, dtype=float)
+    z = np.asarray(sol.t, dtype=float)
+    n_states = y.shape[0]
+    F_exo = y[0:7, :]
+    denom_cox = max(float(F_exo[1, 0] + F_exo[2, 0]), 1e-15)
+    yield_net_pct = (F_exo[3, :] - F_exo[3, 0]) / denom_cox * 100.0
+    X_CO2_pct = (F_exo[1, 0] - F_exo[1, :]) / max(float(F_exo[1, 0]), 1e-15) * 100.0
+
+    if n_states < 14:
+        T_exo = y[7, :]
+        P_exo = y[8, :]
+        return {
+            "is_conv": True,
+            "z": z,
+            "F_exo": F_exo,
+            "T_exo": T_exo,
+            "P_exo": P_exo,
+            "F_endo": None,
+            "T_endo": None,
+            "P_endo": None,
+            "yield_net_pct": yield_net_pct,
+            "X_CO2_pct": X_CO2_pct,
+        }
+
+    len_endo = n_states - 11
+    return {
+        "is_conv": False,
+        "z": z,
+        "F_exo": F_exo,
+        "T_exo": y[7 + len_endo, :],
+        "P_exo": y[9 + len_endo, :],
+        "F_endo": y[7:7 + len_endo, :],
+        "T_endo": y[8 + len_endo, :],
+        "P_endo": y[10 + len_endo, :],
+        "yield_net_pct": yield_net_pct,
+        "X_CO2_pct": X_CO2_pct,
+    }
+
+
+def _calc_shell_conv_and_dp(fields: Dict[str, Any], is_counter: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Compute shell C6H12 conversion (%) and cumulative shell pressure drop dP(z) (bar)."""
+    F_endo = fields["F_endo"]
+    P_endo = fields["P_endo"]
+    if is_counter:
+        ch_in = max(float(F_endo[0, -1]), 1e-15)
+        X_CH = np.clip((ch_in - F_endo[0, :]) / ch_in * 100.0, 0.0, 100.0)
+        dP_shell_bar = (P_endo[-1] - P_endo) / 1e5
+    else:
+        ch_in = max(float(F_endo[0, 0]), 1e-15)
+        X_CH = np.clip((ch_in - F_endo[0, :]) / ch_in * 100.0, 0.0, 100.0)
+        dP_shell_bar = (P_endo[0] - P_endo) / 1e5
+    return X_CH, dP_shell_bar
+
+
+# ------------------------------------------------------------------------------
+# FIGURE 1: Path A Hero Figure — OTP Ceiling & PR-EOS Audit
+# ------------------------------------------------------------------------------
+def plot_reactor_results(
+    sol_co: Any,
+    geom: Any,
+    otp_audit: Optional[Dict[str, Any]] = None,
+    metrics_dict: Optional[Dict[str, Any]] = None,
+    sol_cmr_opt: Optional[Any] = None,
+    sol_knee: Optional[Any] = None,
+    out_path: str = "reactor_results.png",
+) -> None:
+    """
+    Figure 1 (Path A Hero Figure, 1x2):
+      (a) Optimal Temperature Profiles T*(z) vs. Realizable Reactors
+      (b) Thermodynamic Yield Ceiling & PR-EOS Audit Ladder
+    Gracefully falls back to standalone co-current profiles if otp_audit is None.
+    """
+    if otp_audit is None:
+        # Backwards-compatible standalone fallback when called without otp_audit
+        f_co = _extract_sol_fields(sol_co)
+        z = f_co["z"]
+        fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.2))
+        ax = axes[0]
+        _style_2d_ax(ax)
+        ax.plot(z, f_co["T_exo"], "-", color=PALETTE["blue"], lw=2.2, label=r"Tube $T_{\mathrm{exo}}(z)$")
+        if not f_co["is_conv"]:
+            ax.plot(z, f_co["T_endo"], "--", color=PALETTE["green"], lw=2.2, label=r"Shell $T_{\mathrm{endo}}(z)$")
+        ax.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, label="Cu Sintering Limit (535.0 K)")
+        ax.set_xlabel("$z$ (m)")
+        ax.set_ylabel("Temperature (K)")
+        ax.set_title("(a) Reactor Axial Temperature Profiles", loc="left", pad=8)
+        ax.legend(loc="best")
+
+        ax = axes[1]
+        _style_2d_ax(ax)
+        ax.plot(z, f_co["yield_net_pct"], "-", color=PALETTE["blue"], lw=2.2, label=r"Net $\mathrm{CO}_x$ MeOH Yield")
+        if not f_co["is_conv"]:
+            x_ch, _ = _calc_shell_conv_and_dp(f_co, is_counter=False)
+            ax.plot(z, x_ch, "--", color=PALETTE["vermilion"], lw=2.2, label=r"$\mathrm{C_6H_{12}}$ Conversion")
+        ax.set_xlabel("$z$ (m)")
+        ax.set_ylabel("Yield / Conversion (%)")
+        ax.set_title("(b) Net Methanol Yield & Shell Conversion", loc="left", pad=8)
+        ax.legend(loc="best")
+        fig.tight_layout()
+        _save_pub_figure(fig, out_path)
+        return
+
+    otp_035 = otp_audit.get("eta_0.35", {})
+    otp_100 = otp_audit.get("eta_1.0", {})
+    eos_cmp = otp_audit.get("eos_comparison", {})
+
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.2))
+    fig.subplots_adjust(wspace=0.30)
+
+    # ── Panel (a): Optimal Temperature Profiles T*(z) vs Realizable Reactors ──
+    ax1 = axes[0]
+    _style_2d_ax(ax1)
+    t_plotted = [535.0]
+
+    nodes_035 = np.asarray(otp_035.get("otp_T_nodes", []), dtype=float)
+    if len(nodes_035) > 0:
+        z_035 = np.linspace(0.0, float(geom.L), len(nodes_035))
+        y_035 = otp_035.get("otp_yield_net")
+        lbl_035 = (
+            rf"5-Node OTP ($\eta_{{\mathrm{{exo}}}}=0.35$, {float(y_035):.2f}%)"
+            if y_035 is not None else r"5-Node OTP ($\eta_{\mathrm{exo}}=0.35$)"
+        )
+        ax1.plot(z_035, nodes_035, "o-", color=PALETTE["amber"], lw=2.3, ms=6.2, label=lbl_035, zorder=4)
+        t_plotted.extend(nodes_035.tolist())
+
+    nodes_100 = np.asarray(otp_100.get("otp_T_nodes", []), dtype=float)
+    if len(nodes_100) > 0:
+        z_100 = np.linspace(0.0, float(geom.L), len(nodes_100))
+        y_100 = otp_100.get("otp_yield_net")
+        lbl_100 = (
+            rf"5-Node OTP ($\eta_{{\mathrm{{exo}}}}=1.00$, {float(y_100):.2f}%)"
+            if y_100 is not None else r"5-Node OTP ($\eta_{\mathrm{exo}}=1.00$)"
+        )
+        ax1.plot(z_100, nodes_100, "s--", color=PALETTE["purple"], lw=2.0, ms=5.5, label=lbl_100, zorder=3)
+        t_plotted.extend(nodes_100.tolist())
+
+    if sol_cmr_opt is not None:
+        f_cmr_opt = _extract_sol_fields(sol_cmr_opt)
+        cmr_y = metrics_dict.get("conventional_optimized", {}).get("yield_net_COx") if metrics_dict else None
+        lbl_cmr = (
+            f"Optimized CMR ({float(cmr_y):.2f}%)"
+            if cmr_y is not None else "Optimized CMR"
+        )
+        ax1.plot(f_cmr_opt["z"], f_cmr_opt["T_exo"], "-", color=PALETTE["blue"], lw=2.3, label=lbl_cmr, zorder=4)
+        t_plotted.extend([float(np.min(f_cmr_opt["T_exo"])), float(np.max(f_cmr_opt["T_exo"]))])
+
+    if sol_knee is not None:
+        f_knee = _extract_sol_fields(sol_knee)
+        knee_y = metrics_dict.get("tcr_nsga2_optimum", {}).get("yield_net_COx") if metrics_dict else None
+        lbl_knee = (
+            f"TCR NSGA-II Knee ({float(knee_y):.2f}%)"
+            if knee_y is not None else "TCR NSGA-II Knee"
+        )
+        ax1.plot(f_knee["z"], f_knee["T_exo"], "-.", color=PALETTE["green"], lw=2.3, label=lbl_knee, zorder=5)
+        t_plotted.extend([float(np.min(f_knee["T_exo"])), float(np.max(f_knee["T_exo"]))])
+    elif sol_co is not None:
+        f_co = _extract_sol_fields(sol_co)
+        ax1.plot(f_co["z"], f_co["T_exo"], "-.", color=PALETTE["green"], lw=2.2, label="TCR Co-Current Baseline")
+        t_plotted.extend([float(np.min(f_co["T_exo"])), float(np.max(f_co["T_exo"]))])
+
+    ax1.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, label="Cu Sintering Limit (535.0 K)", zorder=2)
+    t_min, t_max = min(t_plotted), max(t_plotted)
+    ax1.set_xlim(0.0, float(geom.L))
+    ax1.set_ylim(t_min - 5.0, max(540.0, t_max + 4.0))
+    ax1.set_xlabel("$z$ (m)")
+    ax1.set_ylabel(r"$T_{\mathrm{exo}}$ (K)")
+    ax1.set_title(r"(a) Optimal Temperature Profiles $T^*(z)$ vs. Reactors", loc="left", pad=8)
+    ax1.legend(loc="lower left", frameon=True, fontsize=8.5)
+
+    # ── Panel (b): Thermodynamic Yield Ceiling & PR-EOS Audit Ladder ──
+    ax2 = axes[1]
+    _style_2d_ax(ax2)
+
+    m = metrics_dict or {}
+    cmr_base_y = m.get("conventional_baseline", {}).get("yield_net_COx")
+    tcr_knee_y = m.get("tcr_nsga2_optimum", {}).get("yield_net_COx")
+    cmr_opt_ideal_y = eos_cmp.get("yield_net_ideal", m.get("conventional_optimized", {}).get("yield_net_COx"))
+    cmr_opt_eos_y = eos_cmp.get("yield_net_real_eos")
+    best_iso_y = otp_035.get("best_isothermal_yield_net")
+    otp_ceil_y = otp_035.get("otp_yield_net")
+
+    ladder_items = []
+    if cmr_base_y is not None:
+        ladder_items.append(("CMR Baseline", float(cmr_base_y), PALETTE["gray"]))
+    if tcr_knee_y is not None:
+        ladder_items.append(("TCR NSGA-II Knee", float(tcr_knee_y), PALETTE["green"]))
+    if cmr_opt_ideal_y is not None:
+        ladder_items.append(("CMR Opt. (Ideal Gas)", float(cmr_opt_ideal_y), PALETTE["blue"]))
+    if cmr_opt_eos_y is not None:
+        ladder_items.append(("CMR Opt. (PR-EOS)", float(cmr_opt_eos_y), PALETTE["skyblue"]))
+    if best_iso_y is not None:
+        ladder_items.append((r"Best Isothermal ($\eta=0.35$)", float(best_iso_y), PALETTE["purple"]))
+    if otp_ceil_y is not None:
+        ladder_items.append((r"5-Node OTP Ceiling ($\eta=0.35$)", float(otp_ceil_y), PALETTE["amber"]))
+
+    labels = [item[0] for item in ladder_items]
+    values = [item[1] for item in ladder_items]
+    colors = [item[2] for item in ladder_items]
+
+    y_pos = np.arange(len(labels))
+    bars = ax2.barh(y_pos, values, height=0.60, color=colors, edgecolor="#222222", linewidth=0.8, zorder=3)
+    ax2.set_yticks(y_pos)
+    ax2.set_yticklabels(labels)
+    ax2.invert_yaxis()  # Baseline at top, OTP ceiling at bottom
+
+    max_val = max(values) if values else 35.0
+    ax2.set_xlim(0.0, max_val * 1.18)
+    # Leave clean top whitespace band above top bar for the summary callout box
+    ax2.set_ylim(len(labels) - 0.35, -1.35)
+    ax2.set_xlabel(r"Net $\mathrm{CO}_x$ Methanol Yield (%)")
+    ax2.set_title("(b) Thermodynamic Yield Ceiling & PR-EOS Audit", loc="left", pad=8)
+
+    if cmr_opt_ideal_y is not None:
+        ax2.axvline(float(cmr_opt_ideal_y), color=PALETTE["blue"], ls=":", lw=1.5, zorder=2)
+
+    for bar, val in zip(bars, values):
+        ax2.text(
+            val + max_val * 0.015,
+            bar.get_y() + bar.get_height() / 2.0,
+            f"{val:.2f}%",
+            va="center",
+            ha="left",
+            fontsize=9.0,
+            fontweight="bold",
+            color="#222222",
+        )
+
+    # Dynamic callout box (zero hardcoded numbers) in dedicated top whitespace band
+    callout_lines = []
+    if otp_ceil_y is not None and cmr_opt_ideal_y is not None:
+        headroom_pp = float(otp_ceil_y) - float(cmr_opt_ideal_y)
+        callout_lines.append(f"OTP Headroom vs. Opt. CMR: {headroom_pp:+.2f} pp")
+    if "diff_pct_points" in eos_cmp:
+        eos_shift_pp = float(eos_cmp["diff_pct_points"])
+        callout_lines.append(f"PR-EOS Shift: {eos_shift_pp:+.2f} pp")
+    if callout_lines:
+        ax2.text(
+            0.98,
+            0.97,
+            "\n".join(callout_lines),
+            transform=ax2.transAxes,
+            ha="right",
+            va="top",
+            fontsize=8.6,
+            color="#222222",
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="#F8F9FA", edgecolor="#999999", linewidth=0.8),
+            zorder=5,
+        )
+
+    fig.tight_layout()
+    _save_pub_figure(fig, out_path)
+
+
+# ------------------------------------------------------------------------------
+# FIGURE 2: 6-Panel Multiphysics Axial Profiles
+# ------------------------------------------------------------------------------
+def plot_multiphysics_profiles(
+    sol_co: Any,
+    sol_ct: Any,
+    sol_cv: Any,
+    geom: Any,
+    sol_knee: Optional[Any] = None,
+    sol_cmr_opt: Optional[Any] = None,
+    out_path: str = "tcr_multiphysics_profiles.png",
+) -> None:
+    """
+    Figure 2 (2x3 Multiphysics Axial Profiles):
+      Comparing Optimized CMR (or baseline CMR fallback), Co-Current Baseline,
+      Counter-Current Baseline, and NSGA-II TCR Knee along axial coordinate z:
+        (a) Tube & Shell Temperature Profiles (K) with 535.0 K sintering ceiling
+        (b) Tube Net COx Methanol Yield (%) along z
+        (c) Shell Cyclohexane Conversion X_CH (%) along z
+        (d) Local Wall Heat Flux q'' (kW/m^2) along z
+        (e) Tube & Shell Pressure Drops dP(z) (bar) with P_bed lifting line
+        (f) Local Overall U(z) (W/(m^2*K)) [or shell molar flows fallback]
+    """
+    fig, axes = plt.subplots(2, 3, figsize=(16.5, 9.2))
+    fig.subplots_adjust(hspace=0.32, wspace=0.28)
+
+    f_co = _extract_sol_fields(sol_co)
+    f_ct = _extract_sol_fields(sol_ct)
+    f_cv_ref = _extract_sol_fields(sol_cmr_opt if sol_cmr_opt is not None else sol_cv)
+    cv_label = "Optimized CMR" if sol_cmr_opt is not None else "CMR Baseline"
+    f_knee = _extract_sol_fields(sol_knee) if sol_knee is not None else None
+
+    c_cmr = PALETTE["blue"]
+    c_co = PALETTE["amber"]
+    c_ct = PALETTE["vermilion"]
+    c_knee = PALETTE["green"]
+
+    # ── (a) Tube & Shell Temperature Profiles (K) ──
     ax = axes[0, 0]
-    ax.plot(z, sol_co.y[10, :], '-', color=c_exo_co, lw=2.2, label='Tube (Co-Current)')
-    ax.plot(z, sol_co.y[11, :], '--', color=c_endo_co, lw=2.2, label='Shell (Co-Current)')
-    ax.plot(z, sol_ct.y[10, :], '-.', color=c_exo_ct, lw=2.2, label='Tube (Counter-Current)')
-    ax.plot(z, sol_ct.y[11, :], ':', color=c_endo_ct, lw=2.2, label='Shell (Counter-Current)')
-    ax.plot(sol_cv.t, sol_cv.y[7, :], '-', color=c_conv, lw=1.8, label='Conventional (Jacketed)')
-    ax.axhline(535.0, color='gray', linestyle=':', lw=1.0, label='Cu Sintering (535 K)')
-    ax.set_xlabel('Axial Position, z (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Temperature (K)', fontsize=11, fontweight='bold')
-    ax.set_title('(a) Thermal Profiles & Hot-Spot Moderation', fontsize=12, fontweight='bold')
-    ax.grid(True, linestyle='--', alpha=0.4)
-    ax.legend(fontsize=8, loc='best', framealpha=0.9)
+    _style_2d_ax(ax)
+    ax.plot(f_cv_ref["z"], f_cv_ref["T_exo"], "-", color=c_cmr, lw=2.2, label=f"{cv_label} (Tube)")
+    ax.plot(f_co["z"], f_co["T_exo"], "-.", color=c_co, lw=2.0, label="Co-Curr. Base (Tube)")
+    ax.plot(f_co["z"], f_co["T_endo"], ":", color=c_co, lw=1.6, label="Co-Curr. Base (Shell)")
+    ax.plot(f_ct["z"], f_ct["T_exo"], "--", color=c_ct, lw=2.0, label="Ctr-Curr. Base (Tube)")
+    ax.plot(f_ct["z"], f_ct["T_endo"], ":", color=c_ct, lw=1.6, label="Ctr-Curr. Base (Shell)")
+    if f_knee is not None:
+        ax.plot(f_knee["z"], f_knee["T_exo"], "-", color=c_knee, lw=2.3, label="TCR Knee (Tube)")
+        ax.plot(f_knee["z"], f_knee["T_endo"], "--", color=c_knee, lw=1.8, label="TCR Knee (Shell)")
+    ax.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.3, label="Cu Limit (535.0 K)")
+    ax.set_xlim(0.0, float(geom.L))
+    ax.set_xlabel("$z$ (m)")
+    ax.set_ylabel("Temperature (K)")
+    ax.set_title("(a) Tube & Shell Temperature Profiles", loc="left", pad=8)
+    ax.legend(loc="best", fontsize=7.6, ncol=2)
 
-    # (b) CO2 conversion
+    # ── (b) Tube Net COx Methanol Yield (%) along z ──
     ax = axes[0, 1]
-    co2_in = sol_co.y[1, 0]
-    X_co = (co2_in - sol_co.y[1, :]) / co2_in * 100.0
-    X_ct = (co2_in - sol_ct.y[1, :]) / co2_in * 100.0
-    X_cv = (co2_in - sol_cv.y[1, :]) / co2_in * 100.0
-    ax.plot(z, X_co, '-', color=c_exo_co, lw=2.2, label='Coupled Co-Current')
-    ax.plot(z, X_ct, '-.', color=c_exo_ct, lw=2.2, label='Coupled Counter-Current')
-    ax.plot(sol_cv.t, X_cv, '-', color=c_conv, lw=1.8, label='Conventional Reactor')
-    ax.set_xlabel('Axial Position, z (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('CO₂ Conversion (%)', fontsize=11, fontweight='bold')
-    ax.set_title('(b) CO₂ Conversion along Catalyst Bed', fontsize=12, fontweight='bold')
-    ax.grid(True, linestyle='--', alpha=0.4)
-    ax.legend(fontsize=8.5, loc='lower right')
+    _style_2d_ax(ax)
+    ax.plot(f_cv_ref["z"], f_cv_ref["yield_net_pct"], "-", color=c_cmr, lw=2.2, label=cv_label)
+    ax.plot(f_co["z"], f_co["yield_net_pct"], "-.", color=c_co, lw=2.0, label="TCR Co-Curr. Base")
+    ax.plot(f_ct["z"], f_ct["yield_net_pct"], "--", color=c_ct, lw=2.0, label="TCR Ctr-Curr. Base")
+    if f_knee is not None:
+        ax.plot(f_knee["z"], f_knee["yield_net_pct"], "-", color=c_knee, lw=2.3, label="TCR NSGA-II Knee")
+    ax.set_xlim(0.0, float(geom.L))
+    ax.set_ylim(bottom=0.0)
+    ax.set_xlabel("$z$ (m)")
+    ax.set_ylabel(r"Net $\mathrm{CO}_x$ Methanol Yield (%)")
+    ax.set_title(r"(b) Net $\mathrm{CO}_x$ Methanol Yield Along $z$", loc="left", pad=8)
+    ax.legend(loc="lower right", fontsize=8.5)
 
-    # (c) Cyclohexane conversion
+    # ── (c) Shell Cyclohexane Conversion X_CH (%) along z ──
     ax = axes[0, 2]
-    X_ch_co = (sol_co.y[7, 0] - sol_co.y[7, :]) / sol_co.y[7, 0] * 100.0
-    X_ch_ct = (sol_ct.y[7, -1] - sol_ct.y[7, :]) / sol_ct.y[7, -1] * 100.0
-    ax.plot(z, X_ch_co, '-', color=c_endo_co, lw=2.2, label='Co-Current (Shell)')
-    ax.plot(z, X_ch_ct, '-.', color=c_endo_ct, lw=2.2, label='Counter-Current (Shell)')
-    ax.set_xlabel('Axial Position, z (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('C₆H₁₂ Conversion (%)', fontsize=11, fontweight='bold')
-    ax.set_title('(c) Endothermic Dehydrogenation Conversion', fontsize=12, fontweight='bold')
-    ax.grid(True, linestyle='--', alpha=0.4)
-    ax.legend(fontsize=8.5, loc='best')
+    _style_2d_ax(ax)
+    xch_co, dp_shell_co = _calc_shell_conv_and_dp(f_co, is_counter=False)
+    xch_ct, dp_shell_ct = _calc_shell_conv_and_dp(f_ct, is_counter=True)
+    ax.plot(f_co["z"], xch_co, "-.", color=c_co, lw=2.1, label=r"TCR Co-Curr. Base ($z: 0 \to L$)")
+    ax.plot(f_ct["z"], xch_ct, "--", color=c_ct, lw=2.1, label=r"TCR Ctr-Curr. Base ($z: L \to 0$)")
+    max_xch = max(float(np.max(xch_co)), float(np.max(xch_ct)))
+    if f_knee is not None:
+        xch_knee, dp_shell_knee = _calc_shell_conv_and_dp(f_knee, is_counter=False)
+        ax.plot(f_knee["z"], xch_knee, "-", color=c_knee, lw=2.3, label=r"TCR NSGA-II Knee ($z: 0 \to L$)")
+        max_xch = max(max_xch, float(np.max(xch_knee)))
+    ax.set_xlim(0.0, float(geom.L))
+    ax.set_ylim(0.0, max_xch * 1.18)
+    ax.set_xlabel("$z$ (m)")
+    ax.set_ylabel(r"$\mathrm{C_6H_{12}}$ Conversion (%)")
+    ax.set_title(r"(c) Shell $\mathrm{C_6H_{12}}$ Conversion Along $z$", loc="left", pad=8)
+    ax.legend(loc="upper right", fontsize=8.3)
 
-    # (d) Product formation
+    # ── (d) Local Wall Heat Flux q'' (kW/m^2) along z ──
     ax = axes[1, 0]
-    line1 = ax.plot(z, sol_co.y[3, :] * 1000, '-', color='#007F5F', lw=2.2, label='CH₃OH (Co-Current)')
-    line2 = ax.plot(z, sol_ct.y[3, :] * 1000, '-.', color='#55A630', lw=2.2, label='CH₃OH (Counter-Current)')
-    ax.set_xlabel('Axial Position, z (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('CH₃OH Flow Rate (mmol/s·tube)', fontsize=11, fontweight='bold', color='#007F5F')
-    ax2 = ax.twinx()
-    line3 = ax2.plot(z, sol_co.y[8, :] * 1000, '--', color='#6A040F', lw=2.0, label='C₆H₆ (Co-Current)')
-    line4 = ax2.plot(z, sol_ct.y[8, :] * 1000, ':', color='#9D0208', lw=2.0, label='C₆H₆ (Counter-Current)')
-    ax2.set_ylabel('C₆H₆ Flow Rate (mmol/s·tube)', fontsize=11, fontweight='bold', color='#6A040F')
-    ax.set_title('(d) Product Formation Profiles', fontsize=12, fontweight='bold')
-    ax.grid(True, linestyle='--', alpha=0.4)
-    lines_d = line1 + line2 + line3 + line4
-    labels_d = [l.get_label() for l in lines_d]
-    ax.legend(lines_d, labels_d, fontsize=8, loc='center left', framealpha=0.9)
+    _style_2d_ax(ax)
+    sol_cmr_ref = sol_cmr_opt if sol_cmr_opt is not None else sol_cv
+    for s_obj, fields, col, ls, lw, lbl in [
+        (sol_cmr_ref, f_cv_ref, c_cmr, "-", 2.2, cv_label),
+        (sol_co, f_co, c_co, "-.", 2.0, "TCR Co-Curr. Base"),
+        (sol_ct, f_ct, c_ct, "--", 2.0, "TCR Ctr-Curr. Base"),
+    ]:
+        q_arr = np.asarray(s_obj.Q_wall_arr, dtype=float) / (float(geom.a_H) * 1000.0) if hasattr(s_obj, "Q_wall_arr") else np.zeros_like(fields["z"])
+        ax.plot(fields["z"], q_arr, ls, color=col, lw=lw, label=lbl)
+    if sol_knee is not None and f_knee is not None:
+        q_kn = np.asarray(sol_knee.Q_wall_arr, dtype=float) / (float(geom.a_H) * 1000.0) if hasattr(sol_knee, "Q_wall_arr") else np.zeros_like(f_knee["z"])
+        ax.plot(f_knee["z"], q_kn, "-", color=c_knee, lw=2.3, label="TCR NSGA-II Knee")
+    ax.axhline(0.0, color=PALETTE["charcoal"], ls=":", lw=0.9)
+    ax.set_xlim(0.0, float(geom.L))
+    ax.set_xlabel("$z$ (m)")
+    ax.set_ylabel(r"Local Wall Heat Flux $q''$ ($\mathrm{kW/m^2}$)")
+    ax.set_title("(d) Inter-Stream Wall Heat Flux", loc="left", pad=8)
+    ax.legend(loc="best", fontsize=8.3)
 
-    # (e) Pressure profiles
+    # ── (e) Tube & Shell Pressure Drops dP(z) (bar) ──
     ax = axes[1, 1]
-    line1 = ax.plot(z, sol_co.y[12, :] / 1e5, '-', color='#D62828', lw=2.2, label='Tube Side (Methanol)')
-    ax.set_xlabel('Axial Position, z (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Tube Pressure (bar)', fontsize=11, fontweight='bold', color='#D62828')
-    ax3 = ax.twinx()
-    line2 = ax3.plot(z, sol_co.y[13, :] / 1e5, '--', color='#0077B6', lw=2.2, label='Shell Side (Co-Current)')
-    line3 = ax3.plot(z, sol_ct.y[13, :] / 1e5, ':', color='#023E8A', lw=2.2, label='Shell Side (Counter-Current)')
-    ax3.set_ylabel('Shell Pressure (bar)', fontsize=11, fontweight='bold', color='#0077B6')
-    ax.set_title('(e) Packed-Bed Ergun Pressure Profiles', fontsize=12, fontweight='bold')
-    ax.grid(True, linestyle='--', alpha=0.4)
-    lines_e = line1 + line2 + line3
-    labels_e = [l.get_label() for l in lines_e]
-    ax.legend(lines_e, labels_e, fontsize=8, loc='center right', framealpha=0.9)
+    _style_2d_ax(ax)
+    dp_tube_cmr = (f_cv_ref["P_exo"][0] - f_cv_ref["P_exo"]) / 1e5
+    dp_tube_co = (f_co["P_exo"][0] - f_co["P_exo"]) / 1e5
+    ax.plot(f_cv_ref["z"], dp_tube_cmr, "-", color=c_cmr, lw=2.0, label=f"{cv_label} (Tube)")
+    ax.plot(f_co["z"], dp_tube_co, ":", color=PALETTE["charcoal"], lw=1.8, label="TCR Co-Curr. (Tube)")
+    ax.plot(f_co["z"], dp_shell_co, "-.", color=c_co, lw=2.1, label="TCR Co-Curr. (Shell)")
+    ax.plot(f_ct["z"], dp_shell_ct, "--", color=c_ct, lw=2.1, label="TCR Ctr-Curr. (Shell)")
+    if f_knee is not None:
+        ax.plot(f_knee["z"], dp_shell_knee, "-", color=c_knee, lw=2.3, label="TCR Knee (Shell)")
 
-    # (f) Heat flux distribution
+    # Static shell bed weight computed from physical bed density (1077 kg/m^3 * g * L)
+    P_bed_bar = float(1077.0 * 9.80665 * float(geom.L) / 1e5)
+    ax.axhline(
+        P_bed_bar,
+        color=PALETTE["crimson"],
+        ls="--",
+        lw=1.4,
+        label=f"Shell Bed Weight = {P_bed_bar:.3f} bar",
+    )
+    ax.set_xlim(0.0, float(geom.L))
+    ax.set_ylim(bottom=0.0)
+    ax.set_xlabel("$z$ (m)")
+    ax.set_ylabel(r"Cumulative Pressure Drop $\Delta P(z)$ (bar)")
+    ax.set_title("(e) Packed-Bed Pressure Drop & Bed Weight", loc="left", pad=8)
+    ax.legend(loc="upper left", fontsize=7.8, ncol=1)
+
+    # ── (f) Local Overall U(z) (or shell molar flows fallback) ──
     ax = axes[1, 2]
-    q_co = sol_co.Q_wall_arr / (geom.a_H * 1000.0) if hasattr(sol_co, 'Q_wall_arr') else np.zeros_like(z)
-    q_ct = sol_ct.Q_wall_arr / (geom.a_H * 1000.0) if hasattr(sol_ct, 'Q_wall_arr') else np.zeros_like(z)
-    ax.plot(z, q_co, '-', color='#E85D04', lw=2.2, label='Co-Current Heat Flux')
-    ax.plot(z, q_ct, '-.', color='#8338EC', lw=2.2, label='Counter-Current Heat Flux')
-    ax.axhline(0, color='gray', linestyle='--', lw=1.0)
-    ax.set_xlabel('Axial Position, z (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Transferred Wall Heat Flux (kW/m²)', fontsize=11, fontweight='bold')
-    ax.set_title('(f) Inter-Stream Heat Exchange Flux', fontsize=12, fontweight='bold')
-    ax.grid(True, linestyle='--', alpha=0.4)
-    ax.legend(fontsize=8.5, loc='best')
+    _style_2d_ax(ax)
+    has_u_arr = all(
+        hasattr(obj, "U_arr") and getattr(obj, "U_arr", None) is not None
+        for obj in [sol_cmr_ref, sol_co, sol_ct]
+    )
+    if has_u_arr:
+        ax.plot(f_cv_ref["z"], np.asarray(sol_cmr_ref.U_arr, dtype=float), "-", color=c_cmr, lw=2.2, label=cv_label)
+        ax.plot(f_co["z"], np.asarray(sol_co.U_arr, dtype=float), "-.", color=c_co, lw=2.0, label="TCR Co-Curr. Base")
+        ax.plot(f_ct["z"], np.asarray(sol_ct.U_arr, dtype=float), "--", color=c_ct, lw=2.0, label="TCR Ctr-Curr. Base")
+        if sol_knee is not None and f_knee is not None and hasattr(sol_knee, "U_arr") and sol_knee.U_arr is not None:
+            ax.plot(f_knee["z"], np.asarray(sol_knee.U_arr, dtype=float), "-", color=c_knee, lw=2.3, label="TCR NSGA-II Knee")
+        ax.set_xlabel("$z$ (m)")
+        ax.set_ylabel(r"Overall Heat Transfer $U(z)$ ($\mathrm{W/(m^2\cdot K)}$)")
+        ax.set_title(r"(f) Local Overall Heat Transfer $U(z)$", loc="left", pad=8)
+        ax.legend(loc="center right", fontsize=8.3)
+    else:
+        src = f_knee if f_knee is not None else f_co
+        z_src = src["z"]
+        F_sh = src["F_endo"] * 1000.0
+        ax.plot(z_src, F_sh[0, :], "-", color=PALETTE["blue"], lw=2.2, label=r"$\mathrm{C_6H_{12}}$")
+        ax.plot(z_src, F_sh[1, :], "--", color=PALETTE["vermilion"], lw=2.2, label=r"$\mathrm{C_6H_6}$")
+        ax.plot(z_src, F_sh[2, :], "-.", color=PALETTE["green"], lw=2.2, label=r"$\mathrm{H_2}$")
+        ax.set_xlabel("$z$ (m)")
+        ax.set_ylabel(r"Shell Molar Flow (mmol/s$\cdot$tube)")
+        ax.set_title("(f) Shell Effluent Molar Flow Profiles", loc="left", pad=8)
+        ax.legend(loc="best", fontsize=8.5)
 
-    plt.suptitle('Thermally Coupled Shell-and-Tube Reactor (TCR) Multiphysics Performance Benchmarks\n'
-                 'Exothermic Methanol Synthesis (Tube) Coupled with Cyclohexane Dehydrogenation (Shell)',
-                 fontsize=14, fontweight='bold', y=0.98)
-    plt.savefig(out_path, dpi=300, bbox_inches='tight')
-    plt.close()
+    ax.set_xlim(0.0, float(geom.L))
+    fig.tight_layout()
+    _save_pub_figure(fig, out_path)
 
-def plot_pareto_frontier(opt_res: dict, out_path="nsga2_pareto_front.png"):
-    """Figure 2: NSGA-II 2D and 3D Pareto optimal trade-offs."""
-    F_pareto = opt_res['F_pareto']
-    X_pareto = opt_res['X_pareto']
-    knee_idx = opt_res['knee_idx']
 
-    meoh_yields = -F_pareto[:, 0]
-    benzene_rates = -F_pareto[:, 1]
-    hotspot_rises = F_pareto[:, 2]
+# ------------------------------------------------------------------------------
+# FIGURE 3: Path A Engineering Audit — Energy, Centerline Safety & Hydraulics
+# ------------------------------------------------------------------------------
+def plot_comparison_coupled_vs_conventional(
+    sol_co: Any,
+    sol_cv: Any,
+    metrics_dict: Optional[Dict[str, Any]] = None,
+    battery_limit: Optional[Dict[str, Any]] = None,
+    out_path: str = "comparison_coupled_vs_conventional.png",
+) -> None:
+    """
+    Figure 3 (Path A Engineering Audit, 1x3):
+      (a) First-Law Battery-Limit Heating Duties (MW_th) with separated MW_cw & MW_e note
+      (b) Bulk vs. Radial Centerline Peak Temperature (K) across all 5 regimes
+      (c) Shell Hydraulic Bed-Lifting Ratio (dP_shell / P_bed)
+    Falls back to simple 1x2 comparison if neither metrics_dict nor battery_limit is provided.
+    """
+    if metrics_dict is None and battery_limit is None:
+        f_co = _extract_sol_fields(sol_co)
+        f_cv = _extract_sol_fields(sol_cv)
+        fig, axes = plt.subplots(1, 2, figsize=(13.0, 5.0))
+        ax = axes[0]
+        _style_2d_ax(ax)
+        ax.plot(f_co["z"], f_co["T_exo"], "-", color=PALETTE["vermilion"], lw=2.2, label="TCR Co-Current (Tube)")
+        if not f_co["is_conv"]:
+            ax.plot(f_co["z"], f_co["T_endo"], "--", color=PALETTE["amber"], lw=2.0, label="TCR Co-Current (Shell)")
+        ax.plot(f_cv["z"], f_cv["T_exo"], "-", color=PALETTE["blue"], lw=2.2, label="Conventional CMR")
+        ax.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.3, label="Cu Limit (535.0 K)")
+        ax.set_xlabel("$z$ (m)")
+        ax.set_ylabel("Temperature (K)")
+        ax.set_title("(a) Reactor Axial Temperature Profiles", loc="left", pad=8)
+        ax.legend(loc="best")
 
-    fig = plt.figure(figsize=(15, 6), dpi=300)
+        ax = axes[1]
+        _style_2d_ax(ax)
+        ax.plot(f_co["z"], f_co["yield_net_pct"], "-", color=PALETTE["vermilion"], lw=2.2, label="TCR Co-Current")
+        ax.plot(f_cv["z"], f_cv["yield_net_pct"], "-", color=PALETTE["blue"], lw=2.2, label="Conventional CMR")
+        ax.set_xlabel("$z$ (m)")
+        ax.set_ylabel(r"Net $\mathrm{CO}_x$ Methanol Yield (%)")
+        ax.set_title("(b) Net Methanol Yield Comparison", loc="left", pad=8)
+        ax.legend(loc="best")
+        fig.tight_layout()
+        _save_pub_figure(fig, out_path)
+        return
 
-    # Subplot 1: 2D Pareto Front
+    fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.2))
+    fig.subplots_adjust(wspace=0.28)
+
+    m = metrics_dict or {}
+    ble = battery_limit or m.get("battery_limit_energy") or {}
+    ble_cmr = ble.get("cmr_optimized", {})
+    ble_tcr = ble.get("tcr_nsga2_optimum", {})
+
+    # ── (a) First-Law Battery-Limit Heating Duties (MW_th) ──
+    ax1 = axes[0]
+    _style_2d_ax(ax1)
+    if ble_cmr and ble_tcr:
+        cmr_pre = float(ble_cmr.get("syngas_preheat_duty_MW", 0.0))
+        cmr_steam = -abs(float(ble_cmr.get("cmr_steam_credit_MW", 0.0)))
+        cmr_net = float(ble_cmr.get("net_external_thermal_duty_MW", cmr_pre + cmr_steam))
+
+        tcr_syngas = float(ble_tcr.get("syngas_preheat_duty_MW", 0.0))
+        tcr_ch = float(ble_tcr.get("ch_vaporization_preheat_duty_MW", 0.0))
+        tcr_reb = float(ble_tcr.get("extractive_distillation_duty_MW", 0.0))
+        tcr_net = float(ble_tcr.get("net_external_thermal_duty_MW", tcr_syngas + tcr_ch + tcr_reb))
+
+        x_pos = np.array([0.0, 0.95, 1.9, 3.2, 4.15, 5.1, 6.05])
+        vals_mw = [cmr_pre, cmr_steam, cmr_net, tcr_syngas, tcr_ch, tcr_reb, tcr_net]
+        bar_cols = [
+            PALETTE["skyblue"], PALETTE["green"], PALETTE["blue"],
+            PALETTE["skyblue"], PALETTE["amber"], PALETTE["vermilion"], PALETTE["charcoal"],
+        ]
+        x_tick_labels = [
+            "Syngas\nPreheat", "Steam\nCredit", "CMR\nNet",
+            "Syngas\nPreheat", "CH Vap.+\nPreheat", "Extractive\nReboiler", "TCR\nNet",
+        ]
+
+        bars1 = ax1.bar(x_pos, vals_mw, width=0.72, color=bar_cols, edgecolor="#222222", linewidth=0.8, zorder=3)
+        bars1[2].set_hatch("//")
+        bars1[6].set_hatch("//")
+
+        ax1.axhline(0.0, color="#222222", lw=1.0, zorder=2)
+        ax1.axvline(2.55, color="#888888", ls=":", lw=1.1, zorder=2)
+
+        y_min_a = min(cmr_steam * 1.65, -12.0)
+        y_max_a = max(vals_mw) * 1.28
+        ax1.set_ylim(y_min_a, y_max_a)
+        ax1.set_xticks(x_pos)
+        ax1.set_xticklabels(x_tick_labels, fontsize=8.0)
+        ax1.set_ylabel(r"Thermal Heating Duty ($\mathrm{MW_{th}}$)")
+        ax1.set_title("(a) Battery-Limit Heating Duties", loc="left", pad=8)
+
+        for bar, v in zip(bars1, vals_mw):
+            va = "bottom" if v >= 0 else "top"
+            dy = y_max_a * 0.02 if v >= 0 else -y_max_a * 0.02
+            ax1.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                v + dy,
+                f"{v:+.1f}" if v < 0 else f"{v:.1f}",
+                ha="center",
+                va=va,
+                fontsize=8.2,
+                fontweight="bold",
+                color="#222222",
+            )
+
+        # Group header labels cleanly centered above clusters
+        ax1.text(0.95, y_max_a * 0.94, "Optimized CMR", ha="center", va="top", fontsize=9.0, fontweight="bold", color=PALETTE["blue"])
+        ax1.text(4.62, y_max_a * 0.94, "TCR NSGA-II Knee", ha="center", va="top", fontsize=9.0, fontweight="bold", color=PALETTE["charcoal"])
+
+        # Separated First-Law qualities note (Cooling Water + Electrical PSA Shaft Work)
+        cmr_cw = float(ble_cmr.get("Q_flash_condenser_MW", 0.0))
+        tcr_cw = float(ble_tcr.get("Q_flash_condenser_MW", 0.0))
+        psa_mw = float(ble_tcr.get("psa_compression_power_MW", 0.0))
+        note_txt = (
+            "Separated Energy Qualities:\n"
+            rf"CMR Flash CW: ${cmr_cw:.2f}\ \mathrm{{MW_{{cw}}}}$" + "\n"
+            rf"TCR Flash CW: ${tcr_cw:.2f}\ \mathrm{{MW_{{cw}}}}$" + "\n"
+            rf"$\mathrm{{H_2}}$ PSA Work: ${psa_mw:.2f}\ \mathrm{{MW_e}}$"
+        )
+        ax1.text(
+            0.03,
+            0.78,
+            note_txt,
+            transform=ax1.transAxes,
+            ha="left",
+            va="top",
+            fontsize=7.8,
+            color="#222222",
+            bbox=dict(boxstyle="round,pad=0.30", facecolor="#F8F9FA", edgecolor="#999999", linewidth=0.75),
+            zorder=5,
+        )
+    else:
+        ax1.text(0.5, 0.5, "Battery-limit data not provided", transform=ax1.transAxes, ha="center", va="center")
+        ax1.set_title("(a) Battery-Limit Heating Duties", loc="left", pad=8)
+
+    # ── (b) Bulk vs. Radial Centerline Peak Temperature (K) ──
+    ax2 = axes[1]
+    _style_2d_ax(ax2)
+    regime_keys = [
+        ("conventional_baseline", "CMR\nBase"),
+        ("conventional_optimized", "CMR\nOpt."),
+        ("cocurrent_baseline", "Co-Curr.\nBase"),
+        ("countercurrent_baseline", "Ctr-Curr.\nBase"),
+        ("tcr_nsga2_optimum", "TCR\nKnee"),
+    ]
+    names_b, t_bulk_list, t_cl_list = [], [], []
+    for key, label in regime_keys:
+        if key in m and isinstance(m[key], dict):
+            names_b.append(label)
+            t_b = float(m[key].get("T_max_exo", 0.0))
+            t_c = float(m[key].get("T_centerline_max", t_b))
+            t_bulk_list.append(t_b)
+            t_cl_list.append(t_c)
+
+    if names_b:
+        x_b = np.arange(len(names_b))
+        w = 0.36
+        b_bulk = ax2.bar(x_b - w / 2.0, t_bulk_list, width=w, color=PALETTE["blue"], edgecolor="#222222", lw=0.8, label=r"Peak Bulk $T_{\mathrm{max,exo}}$", zorder=3)
+        b_cl = ax2.bar(x_b + w / 2.0, t_cl_list, width=w, color=PALETTE["amber"], edgecolor="#222222", lw=0.8, label=r"Peak Centerline $T_{\mathrm{cl,max}}$", zorder=3)
+        ax2.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, label="Cu Sintering Limit (535.0 K)", zorder=4)
+
+        y_low_b = max(480.0, min(t_bulk_list) - 12.0)
+        y_high_b = max(max(t_cl_list), 535.0) + 12.0
+        ax2.set_ylim(y_low_b, y_high_b)
+        ax2.set_xticks(x_b)
+        ax2.set_xticklabels(names_b, fontsize=8.8)
+        ax2.set_ylabel("Peak Tube Temperature (K)")
+        ax2.set_title("(b) Bulk vs. Centerline Peak Temperature", loc="left", pad=8)
+        ax2.legend(loc="upper left", fontsize=7.9)
+
+        for bar, val in zip(b_bulk, t_bulk_list):
+            ax2.text(bar.get_x() + bar.get_width() / 2.0, val + 0.6, f"{val:.1f}", ha="center", va="bottom", fontsize=7.4, rotation=90, color="#222222")
+        for bar, val in zip(b_cl, t_cl_list):
+            col_txt = PALETTE["crimson"] if val > 535.0 else "#222222"
+            ax2.text(bar.get_x() + bar.get_width() / 2.0, val + 0.6, f"{val:.1f}", ha="center", va="bottom", fontsize=7.4, fontweight="bold", rotation=90, color=col_txt)
+    else:
+        ax2.text(0.5, 0.5, "Regime metrics not provided", transform=ax2.transAxes, ha="center", va="center")
+        ax2.set_title("(b) Bulk vs. Centerline Peak Temperature", loc="left", pad=8)
+
+    # ── (c) Shell Hydraulic Bed-Lifting Ratio (dP_shell / P_bed) ──
+    ax3 = axes[2]
+    _style_2d_ax(ax3)
+    hyd_keys = [
+        ("cocurrent_baseline", "Co-Curr.\nBase", PALETTE["amber"]),
+        ("countercurrent_baseline", "Ctr-Curr.\nBase", PALETTE["vermilion"]),
+        ("tcr_nsga2_optimum", "TCR NSGA-II\nKnee", PALETTE["green"]),
+    ]
+    h_names, h_vals, h_cols = [], [], []
+    for key, label, col in hyd_keys:
+        if key in m and isinstance(m[key], dict) and "bed_lifting_ratio" in m[key]:
+            h_names.append(label)
+            h_vals.append(float(m[key]["bed_lifting_ratio"]))
+            h_cols.append(col)
+
+    if h_names:
+        x_h = np.arange(len(h_names))
+        bars_h = ax3.bar(x_h, h_vals, width=0.52, color=h_cols, edgecolor="#222222", lw=0.9, zorder=3)
+        ax3.axhline(0.85, color=PALETTE["amber"], ls="--", lw=1.5, label="Hold-Down Threshold (0.85)", zorder=4)
+        ax3.axhline(1.00, color=PALETTE["crimson"], ls="--", lw=1.5, label="Fluidization Limit (1.00)", zorder=4)
+        y_top_h = max(max(h_vals) * 1.22, 1.30)
+        ax3.set_ylim(0.0, y_top_h)
+        ax3.set_xticks(x_h)
+        ax3.set_xticklabels(h_names, fontsize=9.0)
+        ax3.set_ylabel(r"Bed-Lifting Ratio $\Delta P_{\mathrm{shell}} / P_{\mathrm{bed}}$ (-)")
+        ax3.set_title("(c) Shell Hydraulic Bed-Lifting Audit", loc="left", pad=8)
+        ax3.legend(loc="upper left", fontsize=8.3)
+
+        for bar, val in zip(bars_h, h_vals):
+            if 0.78 <= val <= 1.00:
+                # Place value inside bar below horizontal threshold lines to prevent overlap
+                ax3.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    min(val * 0.55, 0.70),
+                    f"{val:.2f}",
+                    ha="center",
+                    va="center",
+                    fontsize=9.5,
+                    fontweight="bold",
+                    color="#111111",
+                    zorder=5,
+                )
+            else:
+                ax3.text(
+                    bar.get_x() + bar.get_width() / 2.0,
+                    val + y_top_h * 0.03,
+                    f"{val:.2f}",
+                    ha="center",
+                    va="bottom",
+                    fontsize=9.5,
+                    fontweight="bold",
+                    color="#222222",
+                    zorder=5,
+                )
+    else:
+        ax3.text(0.5, 0.5, "Hydraulic metrics not provided", transform=ax3.transAxes, ha="center", va="center")
+        ax3.set_title("(c) Shell Hydraulic Bed-Lifting Audit", loc="left", pad=8)
+
+    fig.tight_layout()
+    _save_pub_figure(fig, out_path)
+
+
+# ------------------------------------------------------------------------------
+# FIGURE 4: NSGA-II Pareto Front under Thermodynamic Ceilings
+# ------------------------------------------------------------------------------
+def plot_pareto_frontier(
+    opt_res: Dict[str, Any],
+    metrics_dict: Optional[Dict[str, Any]] = None,
+    otp_audit: Optional[Dict[str, Any]] = None,
+    out_path: str = "nsga2_pareto_front.png",
+) -> None:
+    """
+    Figure 4 (NSGA-II Pareto Front under Thermodynamic Ceilings, 1x2):
+      (a) 2D Pareto Front: Net COx Methanol Yield (%) vs Plant Benzene Rate (mol/s),
+          colored by T_exo_0 (K), overlaid with 5-node OTP Ceiling & Opt. CMR references
+      (b) 3D Objective Space with corrected z-axis 'Peak Tube Temp T_max (K)'
+          colored by shell inlet pressure P_endo_0 (bar)
+    """
+    F_raw = np.atleast_2d(np.asarray(opt_res["F_pareto"], dtype=float))
+    X_raw = np.atleast_2d(np.asarray(opt_res["X_pareto"], dtype=float))
+
+    # Filter feasible objective points so penalty values never distort axis limits
+    valid_mask = (F_raw[:, 0] < 0.0) & (F_raw[:, 1] < 0.0) & (F_raw[:, 2] < 600.0)
+    if np.any(valid_mask):
+        F_plot = F_raw[valid_mask]
+        X_plot = X_raw[valid_mask]
+    else:
+        F_plot = F_raw
+        X_plot = X_raw
+
+    meoh_yields = -F_plot[:, 0]
+    benzene_rates = -F_plot[:, 1]
+    peak_temps = F_plot[:, 2]
+
+    # Use verified high-res knee_results coordinates when available (safe against index subsetting)
+    knee_res = opt_res.get("knee_results")
+    if isinstance(knee_res, dict) and "yield_net_COx" in knee_res and "Benzene_rate_plant" in knee_res:
+        knee_y = float(knee_res["yield_net_COx"])
+        knee_b = float(knee_res["Benzene_rate_plant"])
+        knee_t = float(knee_res.get("T_max_exo", peak_temps[0]))
+    else:
+        k_idx = int(opt_res.get("knee_idx", 0))
+        F_all = np.atleast_2d(np.asarray(opt_res.get("F_valid", F_plot), dtype=float))
+        k_idx = min(max(k_idx, 0), len(F_all) - 1)
+        knee_y = float(-F_all[k_idx, 0])
+        knee_b = float(-F_all[k_idx, 1])
+        knee_t = float(F_all[k_idx, 2])
+
+    fig = plt.figure(figsize=(14.5, 5.4))
+
+    # ── Panel (a): 2D Pareto Frontier with OTP & Opt CMR Ceilings ──
     ax1 = fig.add_subplot(1, 2, 1)
-    scatter = ax1.scatter(
-        benzene_rates, meoh_yields,
-        c=X_pareto[:, 0] - 273.15, cmap='plasma', s=65, edgecolors='k', lw=0.6, alpha=0.9
-    )
-    cbar = plt.colorbar(scatter, ax=ax1, fraction=0.046, pad=0.04)
-    cbar.set_label('Tube Inlet Temperature (°C)', fontsize=10, fontweight='bold')
-    ax1.set_xlabel('Benzene Production Rate (mol/s)', fontsize=11, fontweight='bold')
-    ax1.set_ylabel('Methanol Yield (%)', fontsize=11, fontweight='bold')
-    ax1.set_title('(a) Multi-Objective Pareto Frontier (NSGA-II)', fontsize=12, fontweight='bold')
-    ax1.grid(True, linestyle='--', alpha=0.4)
+    _style_2d_ax(ax1)
 
-    ax1.plot(
-        benzene_rates[knee_idx], meoh_yields[knee_idx],
-        marker='*', color='#D62828', markersize=16, markeredgecolor='black',
-        label=f'Optimal Knee Point\n(Yield: {meoh_yields[knee_idx]:.2f}%, BZ: {benzene_rates[knee_idx]:.2f} mol/s)'
+    t_in_K = X_plot[:, 0]
+    sc = ax1.scatter(
+        benzene_rates,
+        meoh_yields,
+        c=t_in_K,
+        cmap="viridis",
+        s=58,
+        edgecolors="#222222",
+        linewidths=0.6,
+        alpha=0.92,
+        zorder=4,
     )
-    ax1.legend(fontsize=9, loc='lower left')
+    cbar1 = fig.colorbar(sc, ax=ax1, fraction=0.046, pad=0.03)
+    cbar1.set_label(r"Tube Inlet $T_{\mathrm{exo},0}$ (K)")
 
-    # Subplot 2: 3D Objective Space
-    ax2 = fig.add_subplot(1, 2, 2, projection='3d')
-    c_p3d = X_pareto[:, 3] / 1e5 if np.mean(X_pareto[:, 3]) > 1e3 else X_pareto[:, 3]
+    y_refs = [float(np.min(meoh_yields)), float(np.max(meoh_yields)), knee_y]
+
+    # Reference lines dynamically read from metrics_dict and otp_audit
+    otp_y = otp_audit.get("eta_0.35", {}).get("otp_yield_net") if otp_audit else None
+    if otp_y is not None:
+        otp_y = float(otp_y)
+        ax1.axhline(
+            otp_y,
+            color=PALETTE["amber"],
+            ls="--",
+            lw=1.8,
+            label=rf"5-Node OTP Ceiling ($\eta=0.35$: {otp_y:.2f}%)",
+            zorder=3,
+        )
+        y_refs.append(otp_y)
+
+    cmr_opt_y = None
+    if metrics_dict and "conventional_optimized" in metrics_dict:
+        cmr_opt_y = metrics_dict["conventional_optimized"].get("yield_net_COx")
+    elif otp_audit and "eos_comparison" in otp_audit:
+        cmr_opt_y = otp_audit["eos_comparison"].get("yield_net_ideal")
+    if cmr_opt_y is not None:
+        cmr_opt_y = float(cmr_opt_y)
+        ax1.axhline(
+            cmr_opt_y,
+            color=PALETTE["blue"],
+            ls="--",
+            lw=1.7,
+            label=f"Optimized CMR ({cmr_opt_y:.2f}%)",
+            zorder=3,
+        )
+        y_refs.append(cmr_opt_y)
+
+    # Knee Star Marker + crisp arrow annotation
+    ax1.scatter(
+        [knee_b],
+        [knee_y],
+        marker="*",
+        s=260,
+        color=PALETTE["vermilion"],
+        edgecolors="#111111",
+        linewidths=0.9,
+        label=f"NSGA-II Knee ({knee_y:.2f}%, {knee_b:.2f} mol/s)",
+        zorder=6,
+    )
+
+    x_span = max(float(np.max(benzene_rates) - np.min(benzene_rates)), 1.0)
+    y_span = max(max(y_refs) - min(y_refs), 0.5)
+    ax1.set_ylim(min(y_refs) - 0.14 * y_span, max(y_refs) + 0.16 * y_span)
+    ax1.set_xlim(float(np.min(benzene_rates)) - 0.08 * x_span, float(np.max(benzene_rates)) + 0.08 * x_span)
+
+    ax1.annotate(
+        f"NSGA-II Knee\n({knee_b:.2f} mol/s, {knee_y:.2f}%)",
+        xy=(knee_b, knee_y),
+        xytext=(knee_b - 0.05 * x_span, knee_y - 0.28 * y_span),
+        fontsize=8.6,
+        fontweight="bold",
+        color="#222222",
+        ha="center",
+        bbox=dict(boxstyle="round,pad=0.25", facecolor="white", edgecolor=PALETTE["vermilion"], lw=0.8),
+        arrowprops=dict(arrowstyle="->", color=PALETTE["vermilion"], lw=1.2, shrinkA=2, shrinkB=6),
+        zorder=7,
+    )
+
+    ax1.set_xlabel(r"Plant Benzene Production Rate $\dot{n}_{\mathrm{C_6H_6}}$ (mol/s)")
+    ax1.set_ylabel(r"Net $\mathrm{CO}_x$ Methanol Yield (%)")
+    ax1.set_title("(a) 2D Pareto Front Bounded by Ceilings", loc="left", pad=8)
+    ax1.legend(loc="lower right", fontsize=8.0)
+
+    # ── Panel (b): 3D Objective Space (Fixed Peak Tube Temp z-axis!) ──
+    ax2 = fig.add_subplot(1, 2, 2, projection="3d")
+    c_p3d = X_plot[:, 3] / 1e5 if float(np.mean(X_plot[:, 3])) > 1e3 else X_plot[:, 3]
     p3d = ax2.scatter(
-        benzene_rates, meoh_yields, hotspot_rises,
-        c=c_p3d, cmap='viridis', s=60, edgecolors='k', lw=0.5
+        benzene_rates,
+        meoh_yields,
+        peak_temps,
+        c=c_p3d,
+        cmap="plasma",
+        s=52,
+        edgecolors="#222222",
+        linewidths=0.5,
+        alpha=0.92,
     )
-    cbar2 = plt.colorbar(p3d, ax=ax2, fraction=0.046, pad=0.08)
-    cbar2.set_label('Shell Inlet Pressure P_endo_0 (bar)', fontsize=10, fontweight='bold')
-    ax2.set_xlabel('Benzene (mol/s)', fontsize=9, fontweight='bold', labelpad=8)
-    ax2.set_ylabel('Methanol Yield (%)', fontsize=9, fontweight='bold', labelpad=8)
-    ax2.set_zlabel('Hotspot Rise (K)', fontsize=9, fontweight='bold', labelpad=8)
-    ax2.set_title('(b) 3D Objective Space', fontsize=12, fontweight='bold')
+    ax2.scatter(
+        [knee_b],
+        [knee_y],
+        [knee_t],
+        marker="*",
+        s=240,
+        color=PALETTE["green"],
+        edgecolors="#111111",
+        linewidths=0.8,
+        zorder=6,
+    )
+    cbar2 = fig.colorbar(p3d, ax=ax2, fraction=0.042, pad=0.10, shrink=0.82)
+    cbar2.set_label(r"$P_{\mathrm{endo},0}$ (bar)")
 
-    plt.suptitle('Multi-Objective Pareto Optimization of Thermally Coupled Reactor using NSGA-II',
-                 fontsize=14, fontweight='bold', y=0.98)
-    plt.tight_layout(rect=[0, 0, 1, 0.95])
-    plt.savefig(out_path, dpi=300, bbox_inches='tight')
-    plt.close()
+    # Clean 3D pane styling
+    for axis_pane in (ax2.xaxis.pane, ax2.yaxis.pane, ax2.zaxis.pane):
+        axis_pane.fill = True
+        axis_pane.set_facecolor((0.97, 0.98, 0.99, 0.85))
+        axis_pane.set_edgecolor("#CCCCCC")
+    ax2.grid(True, linestyle="--", alpha=0.25)
+    ax2.view_init(elev=22, azim=-128)
 
-def plot_reactor_results(sol_co, geom, out_path="reactor_results.png"):
-    """Figure 3: Co-current reactor standalone performance."""
-    z = sol_co.t
-    fig, axes = plt.subplots(2, 3, figsize=(18, 10), dpi=300)
-    fig.subplots_adjust(top=0.91, bottom=0.08, left=0.07, right=0.93, hspace=0.32, wspace=0.35)
-    fig.suptitle('Thermally Coupled Shell-and-Tube Reactor — Co-Current Baseline Profiles',
-                 fontsize=14, fontweight='bold', y=0.98)
+    ax2.set_xlabel(r"Benzene (mol/s)", labelpad=8)
+    ax2.set_ylabel(r"Net MeOH Yield (%)", labelpad=8)
+    ax2.set_zlabel(r"Peak Tube Temp $T_{\max}$ (K)", labelpad=10)
+    ax2.set_title("(b) 3D Objective Space", loc="left", pad=10)
 
-    # (a) Temperature
+    fig.subplots_adjust(wspace=0.24)
+    _save_pub_figure(fig, out_path)
+
+
+# ------------------------------------------------------------------------------
+# FIGURE 5: 4-Panel Parametric Sensitivity Analysis
+# ------------------------------------------------------------------------------
+def plot_sensitivity_analysis(
+    sens_results: Dict[str, Any],
+    metrics_dict: Optional[Dict[str, Any]] = None,
+    out_path: str = "sensitivity_analysis.png",
+) -> None:
+    """
+    Figure 5 (2x2 Parametric Sensitivity Analysis):
+      (a) Tube Inlet Temperature Sweep (T_exo_0 vs X_CO2 & X_CH)
+      (b) Shell Feed Flow Rate Sweep (F_endo_0 vs X_CO2 & X_CH)
+      (c) Catalyst Effectiveness Factor Sweep (eta_exo vs Net MeOH Yield & X_CO2)
+      (d) Shell Film Coefficient Sweep (ho_factor = 0.70, 1.00, 1.30: Yield vs T_max_exo)
+    """
+    fig, axes = plt.subplots(2, 2, figsize=(13.5, 9.2))
+    fig.subplots_adjust(hspace=0.32, wspace=0.30)
+
+    # ── (a) Tube Inlet Temperature Sweep ──
     ax = axes[0, 0]
-    ax.plot(z, sol_co.y[10, :], '-', color='#E63946', lw=2.5, label='Tube (Methanol Synthesis)')
-    ax.plot(z, sol_co.y[11, :], '-', color='#457B9D', lw=2.5, label='Shell (Dehydrogenation)')
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Temperature (K)', fontsize=11, fontweight='bold')
-    ax.set_title('(a) Temperature Profiles', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9)
-    ax.grid(True, alpha=0.3)
-
-    # (b) Conversions
-    ax = axes[0, 1]
-    co2_in = sol_co.y[1, 0]
-    X_co2 = (co2_in - sol_co.y[1, :]) / co2_in * 100.0
-    ch_in = sol_co.y[7, 0]
-    X_ch = (ch_in - sol_co.y[7, :]) / ch_in * 100.0
-    ax.plot(z, X_co2, '-', color='#264653', lw=2.5, label='CO₂ Conversion')
-    ax.plot(z, X_ch, '--', color='#457B9D', lw=2.5, label='C₆H₁₂ Conversion')
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Conversion (%)', fontsize=11, fontweight='bold')
-    ax.set_title('(b) Conversion Profiles', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9)
-    ax.grid(True, alpha=0.3)
-
-    # (c) Molar flow rates
-    ax = axes[0, 2]
-    l1 = ax.plot(z, sol_co.y[3, :] * 1000, '-', color='#2A9D8F', lw=2.5, label='CH₃OH (Tube)')
-    ax2 = ax.twinx()
-    l2 = ax2.plot(z, sol_co.y[8, :] * 1000, '--', color='#457B9D', lw=2.5, label='C₆H₆ (Shell)')
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('F_CH₃OH (mmol/s·tube)', fontsize=11, fontweight='bold', color='#2A9D8F')
-    ax2.set_ylabel('F_C₆H₆ (mmol/s·tube)', fontsize=11, fontweight='bold', color='#457B9D')
-    ax.set_title('(c) Product Flow Rates', fontsize=12, fontweight='bold')
-    ax.grid(True, alpha=0.3)
-    lines_c = l1 + l2
-    labels_c = [l.get_label() for l in lines_c]
-    ax.legend(lines_c, labels_c, fontsize=8.5, loc='center left', framealpha=0.9)
-
-    # (d) Pressure
-    ax = axes[1, 0]
-    l1 = ax.plot(z, sol_co.y[12, :] / 1e5, '-', color='#E63946', lw=2.5, label='P_tube')
-    ax3 = ax.twinx()
-    l2 = ax3.plot(z, sol_co.y[13, :] / 1e5, '--', color='#457B9D', lw=2.5, label='P_shell')
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('P_tube (bar)', fontsize=11, fontweight='bold', color='#E63946')
-    ax3.set_ylabel('P_shell (bar)', fontsize=11, fontweight='bold', color='#457B9D')
-    ax.set_title('(d) Pressure Profiles', fontsize=12, fontweight='bold')
-    ax.grid(True, alpha=0.3)
-    lines_d = l1 + l2
-    labels_d = [l.get_label() for l in lines_d]
-    ax.legend(lines_d, labels_d, fontsize=8.5, loc='center right', framealpha=0.9)
-
-    # (e) Syngas flows
-    ax = axes[1, 1]
-    labels_plot = ['H₂', 'CO₂', 'CO', 'CH₃OH', 'H₂O']
-    for i in range(5):
-        ax.plot(z, sol_co.y[i, :] * 1000, lw=2.0, label=labels_plot[i])
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Molar Flow (mmol/s·tube)', fontsize=11, fontweight='bold')
-    ax.set_title('(e) Tube-Side Molar Flows', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=8, ncol=2)
-    ax.grid(True, alpha=0.3)
-
-    # (f) H2 coproduction
-    ax = axes[1, 2]
-    h2_prod = (sol_co.y[9, :] - sol_co.y[9, 0]) * 1000
-    ax.plot(z, h2_prod, '-', color='#F4A261', lw=2.5)
-    ax.fill_between(z, 0, h2_prod, alpha=0.2, color='#F4A261')
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Coproduced H₂ (mmol/s·tube)', fontsize=11, fontweight='bold')
-    ax.set_title('(f) Shell-Side H₂ Coproduction', fontsize=12, fontweight='bold')
-    ax.grid(True, alpha=0.3)
-
-    plt.savefig(out_path, dpi=300, bbox_inches='tight')
-    plt.close()
-
-def plot_comparison_coupled_vs_conventional(sol_co, sol_cv, out_path="comparison_coupled_vs_conventional.png"):
-    """Figure 4: Direct comparison between TCR and Conventional reactor."""
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5.5), dpi=300)
-    fig.subplots_adjust(top=0.88, bottom=0.12, left=0.08, right=0.95, wspace=0.25)
-    fig.suptitle('Direct Reactor Comparison: Thermally Coupled (Co-Current) vs. Conventional (Jacketed)',
-                 fontsize=14, fontweight='bold', y=0.98)
-
-    # Temperature
-    ax = axes[0]
-    ax.plot(sol_co.t, sol_co.y[10, :], '-', color='#E63946', lw=2.5, label='Coupled (Tube)')
-    ax.plot(sol_co.t, sol_co.y[11, :], '--', color='#457B9D', lw=2.5, label='Coupled (Shell)')
-    ax.plot(sol_cv.t, sol_cv.y[7, :], '-.', color='#2A9D8F', lw=2.5, label='Conventional (Jacketed)')
-    ax.axhline(503.15, color='gray', linestyle=':', label='Boiling Coolant (503.15 K)')
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Temperature (K)', fontsize=11, fontweight='bold')
-    ax.set_title('(a) Temperature Profiles', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9)
-    ax.grid(True, alpha=0.3)
-
-    # CO2 Conversion
-    ax = axes[1]
-    co2_in = sol_co.y[1, 0]
-    X_co = (co2_in - sol_co.y[1, :]) / co2_in * 100.0
-    X_cv = (co2_in - sol_cv.y[1, :]) / co2_in * 100.0
-    ax.plot(sol_co.t, X_co, '-', color='#E63946', lw=2.5, label='Coupled Reactor')
-    ax.plot(sol_cv.t, X_cv, '--', color='#2A9D8F', lw=2.5, label='Conventional Reactor')
-    ax.set_xlabel('Reactor Length (m)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('CO₂ Conversion (%)', fontsize=11, fontweight='bold')
-    ax.set_title('(b) CO₂ Conversion Comparison', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9)
-    ax.grid(True, alpha=0.3)
-
-    plt.savefig(out_path, dpi=300, bbox_inches='tight')
-    plt.close()
-
-def plot_sensitivity_analysis(sens_results: dict, out_path="sensitivity_analysis.png"):
-    """Figure 5: Parametric sensitivity sweeps."""
-    fig, axes = plt.subplots(1, 3, figsize=(18, 5.5), dpi=300)
-    fig.subplots_adjust(top=0.88, bottom=0.12, left=0.06, right=0.96, wspace=0.25)
-    fig.suptitle('Parametric Sensitivity Analysis — Thermally Coupled Reactor', fontsize=14, fontweight='bold', y=0.98)
-
-    # (a) Tube inlet temperature sweep
-    ax = axes[0]
-    t_sweep = sens_results.get('T_exo_sweep', {})
+    _style_2d_ax(ax)
+    t_sweep = sens_results.get("T_exo_sweep", {})
     if t_sweep:
-        ax.plot(t_sweep['T_vals'], t_sweep['X_CO2'], 'o-', color='#E63946', lw=2, label='CO₂ Conv.')
-        ax.plot(t_sweep['T_vals'], t_sweep['X_CH'], 's--', color='#457B9D', lw=2, label='C₆H₁₂ Conv.')
-    ax.set_xlabel('Tube Inlet Temperature (K)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Conversion (%)', fontsize=11, fontweight='bold')
-    ax.set_title('(a) Effect of Tube Inlet Temperature', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9)
-    ax.grid(True, alpha=0.3)
+        ax.plot(t_sweep["T_vals"], t_sweep["X_CO2"], "o-", color=PALETTE["blue"], lw=2.2, ms=6, label=r"$\mathrm{CO_2}$ Conversion")
+        ax.plot(t_sweep["T_vals"], t_sweep["X_CH"], "s--", color=PALETTE["vermilion"], lw=2.2, ms=6, label=r"$\mathrm{C_6H_{12}}$ Conversion")
+    ax.set_xlabel(r"Tube Inlet Temperature $T_{\mathrm{exo},0}$ (K)")
+    ax.set_ylabel("Conversion (%)")
+    ax.set_title("(a) Effect of Tube Inlet Temperature", loc="left", pad=8)
+    ax.legend(loc="best")
 
-    # (b) Shell feed flow rate sweep
-    ax = axes[1]
-    f_sweep = sens_results.get('F_endo_sweep', {})
+    # ── (b) Shell Feed Flow Rate Sweep ──
+    ax = axes[0, 1]
+    _style_2d_ax(ax)
+    f_sweep = sens_results.get("F_endo_sweep", {})
     if f_sweep:
-        ax.plot(np.array(f_sweep['F_vals']) * 1000, f_sweep['X_CO2'], 'o-', color='#E63946', lw=2, label='CO₂ Conv.')
-        ax.plot(np.array(f_sweep['F_vals']) * 1000, f_sweep['X_CH'], 's--', color='#457B9D', lw=2, label='C₆H₁₂ Conv.')
-    ax.set_xlabel('Shell Feed Flow (mmol/s·tube)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Conversion (%)', fontsize=11, fontweight='bold')
-    ax.set_title('(b) Effect of Shell Feed Flow Rate', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9)
-    ax.grid(True, alpha=0.3)
+        f_mmol = np.asarray(f_sweep["F_vals"], dtype=float) * 1000.0
+        ax.plot(f_mmol, f_sweep["X_CO2"], "o-", color=PALETTE["blue"], lw=2.2, ms=6, label=r"$\mathrm{CO_2}$ Conversion")
+        ax.plot(f_mmol, f_sweep["X_CH"], "s--", color=PALETTE["vermilion"], lw=2.2, ms=6, label=r"$\mathrm{C_6H_{12}}$ Conversion")
+    ax.set_xlabel(r"Shell Feed Flow $F_{\mathrm{endo},0}$ ($\mathrm{mmol/(s\cdot tube)}$)")
+    ax.set_ylabel("Conversion (%)")
+    ax.set_title("(b) Effect of Shell Feed Flow Rate", loc="left", pad=8)
+    ax.legend(loc="best")
 
-    # (c) Catalyst effectiveness factor sweep
-    ax = axes[2]
-    eta_sweep = sens_results.get('eta_sweep')
+    # ── (c) Catalyst Effectiveness Factor Sweep (list-of-dicts & legacy dict support) ──
+    ax = axes[1, 0]
+    _style_2d_ax(ax)
+    eta_sweep = sens_results.get("eta_sweep")
     if eta_sweep:
         if isinstance(eta_sweep, list):
-            eta_vals = [r['eta'] for r in eta_sweep]
-            x_co2_vals = [r['X_CO2'] for r in eta_sweep]
-            y_meoh_vals = [r['yield_meoh'] for r in eta_sweep]
+            eta_vals = [float(r["eta"]) for r in eta_sweep]
+            x_co2_vals = [float(r["X_CO2"]) for r in eta_sweep]
+            y_meoh_vals = [float(r["yield_meoh"]) for r in eta_sweep]
+            x_ch_vals = [float(r["X_CH"]) for r in eta_sweep if "X_CH" in r]
         else:
-            eta_vals = eta_sweep['eta_vals']
-            x_co2_vals = eta_sweep['X_CO2']
-            y_meoh_vals = eta_sweep['yield_meoh']
-        ax.plot(eta_vals, x_co2_vals, 'o-', color='#E63946', lw=2, label='CO₂ Conv.')
-        ax.plot(eta_vals, y_meoh_vals, '^-', color='#2A9D8F', lw=2, label='MeOH Yield')
-    ax.set_xlabel('Pellet Effectiveness Factor η_exo (-)', fontsize=11, fontweight='bold')
-    ax.set_ylabel('Metric (%)', fontsize=11, fontweight='bold')
-    ax.set_title('(c) Effect of Catalyst Effectiveness Factor', fontsize=12, fontweight='bold')
-    ax.legend(fontsize=9)
-    ax.grid(True, alpha=0.3)
+            eta_vals = eta_sweep["eta_vals"]
+            x_co2_vals = eta_sweep["X_CO2"]
+            y_meoh_vals = eta_sweep["yield_meoh"]
+            x_ch_vals = []
+        ax.plot(eta_vals, y_meoh_vals, "^-", color=PALETTE["green"], lw=2.2, ms=6.5, label=r"Net MeOH Yield (%)")
+        ax.plot(eta_vals, x_co2_vals, "o-", color=PALETTE["blue"], lw=2.2, ms=6, label=r"$\mathrm{CO_2}$ Conversion (%)")
+        if len(x_ch_vals) == len(eta_vals):
+            ax.plot(eta_vals, x_ch_vals, "s--", color=PALETTE["vermilion"], lw=2.0, ms=5.5, label=r"$\mathrm{C_6H_{12}}$ Conversion (%)")
+    ax.set_xlabel(r"Pellet Effectiveness Factor $\eta_{\mathrm{exo}}$ (-)")
+    ax.set_ylabel("Yield / Conversion (%)")
+    ax.set_title(r"(c) Effect of Catalyst Effectiveness $\eta_{\mathrm{exo}}$", loc="left", pad=8)
+    ax.legend(loc="lower right")
 
-    plt.savefig(out_path, dpi=300, bbox_inches='tight')
-    plt.close()
+    # ── (d) Shell Film Coefficient Perturbation (+/-30% h_w,shell) ──
+    ax = axes[1, 1]
+    _style_2d_ax(ax)
+    ho_sweep = sens_results.get("ho_sensitivity")
+    if isinstance(ho_sweep, list) and len(ho_sweep) > 0:
+        hf_vals = np.array([float(r["ho_factor"]) for r in ho_sweep])
+        y_net_ho = np.array([float(r["yield_net_COx"]) for r in ho_sweep])
+        t_max_ho = np.array([float(r["T_max_exo"]) for r in ho_sweep])
+
+        l1 = ax.plot(hf_vals, y_net_ho, "o-", color=PALETTE["green"], lw=2.3, ms=7.0, label="TCR Knee Net MeOH Yield (%)", zorder=4)
+
+        cmr_opt_y = None
+        if metrics_dict and "conventional_optimized" in metrics_dict:
+            cmr_opt_y = metrics_dict["conventional_optimized"].get("yield_net_COx")
+        elif "cmr_opt_yield_net" in sens_results:
+            cmr_opt_y = sens_results["cmr_opt_yield_net"]
+
+        l_ref = []
+        if cmr_opt_y is not None:
+            cmr_opt_y = float(cmr_opt_y)
+            line_cmr = ax.axhline(
+                cmr_opt_y,
+                color=PALETTE["blue"],
+                ls="--",
+                lw=1.6,
+                label=f"Optimized CMR Yield ({cmr_opt_y:.2f}%)",
+                zorder=3,
+            )
+            l_ref.append(line_cmr)
+
+        # Keep Yield series cleanly in lower visual band so right-axis T_max never crosses it
+        y_lo = float(np.min(y_net_ho)) - 0.6
+        y_hi_anchor = max(float(np.max(y_net_ho)), float(cmr_opt_y) if cmr_opt_y is not None else float(np.max(y_net_ho)))
+        ax.set_ylim(y_lo, y_hi_anchor + 2.4)
+
+        for x_v, y_v in zip(hf_vals, y_net_ho):
+            ax.text(x_v, y_v - 0.12, f"{y_v:.2f}%", ha="center", va="top", fontsize=8.4, fontweight="bold", color=PALETTE["green"])
+
+        ax_r = ax.twinx()
+        _style_twinx(ax_r)
+        l2 = ax_r.plot(hf_vals, t_max_ho, "s--", color=PALETTE["vermilion"], lw=2.3, ms=6.8, label=r"Peak Bulk Temp $T_{\mathrm{max,exo}}$ (K)", zorder=4)
+        l_lim = ax_r.axhline(535.0, color=PALETTE["crimson"], ls=":", lw=1.6, label="Cu Sintering Limit (535.0 K)", zorder=3)
+
+        # Keep T_max series cleanly in upper visual band
+        t_lo = min(float(np.min(t_max_ho)) - 10.0, 518.0)
+        t_hi = max(float(np.max(t_max_ho)), 535.0) + 2.5
+        ax_r.set_ylim(t_lo, t_hi)
+
+        for x_v, t_v in zip(hf_vals, t_max_ho):
+            ax_r.text(x_v, t_v + 0.55, f"{t_v:.1f} K", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=PALETTE["vermilion"])
+
+        ax.set_xticks(hf_vals)
+        ax.set_xticklabels([f"{v:.2f}x" for v in hf_vals])
+        ax.set_xlim(float(np.min(hf_vals)) - 0.08, float(np.max(hf_vals)) + 0.08)
+        ax.set_xlabel(r"Shell Film Coefficient Multiplier $h_{w,\mathrm{shell}}$ (-)")
+        ax.set_ylabel("Net MeOH Yield (%)", color=PALETTE["green"])
+        ax_r.set_ylabel(r"Peak Bulk Temp $T_{\mathrm{max,exo}}$ (K)", color=PALETTE["vermilion"])
+        ax.set_title(r"(d) Sensitivity to Shell $h_{w,\mathrm{shell}}$ ($\pm 30\%$)", loc="left", pad=8)
+
+        combined_lines = l1 + l_ref + l2 + [l_lim]
+        ax.legend(combined_lines, [ln.get_label() for ln in combined_lines], loc="center left", fontsize=8.0)
+    else:
+        ax.text(0.5, 0.5, r"$h_{w,\mathrm{shell}}$ sensitivity data not provided", transform=ax.transAxes, ha="center", va="center")
+        ax.set_title(r"(d) Sensitivity to Shell $h_{w,\mathrm{shell}}$ ($\pm 30\%$)", loc="left", pad=8)
+
+    fig.tight_layout()
+    _save_pub_figure(fig, out_path)
