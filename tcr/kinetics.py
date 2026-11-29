@@ -23,7 +23,8 @@ to strictly 0.0 (<= 1e-15 mol/(kg_cat·s)).
 import numpy as np
 from .thermo import (
     R_GAS, calc_kp_dehydrogenation, calc_keq_meoh, calc_keq_rwgs,
-    calc_keq1, calc_keq2, calc_kp_ch, Keq1, Keq2, Kp_CH
+    calc_keq1, calc_keq2, calc_kp_ch, Keq1, Keq2, Kp_CH,
+    is_use_real_gas_eos, calc_fugacity_coefficients_pr, SPECIES_TUBE
 )
 
 # Reversibility tolerance for approach to equilibrium
@@ -96,7 +97,7 @@ calc_eta_spherical = calc_effectiveness_factor_spherical
 
 
 def calc_thiele_modulus_general(r_vol: float, C_reactant: float, Rp: float,
-                                Deff: float = 2.5e-6) -> float:
+                                Deff: float = 5.5e-7) -> float:
     """
     Evaluates the generalized Thiele modulus for an intrinsic volumetric reaction rate:
         Phi = Rp * sqrt( max(r_vol, 0) / (Deff * max(C_reactant, 1e-15)) )
@@ -171,7 +172,8 @@ def calc_thiele_shell(T_endo: float, P_endo: float, y_endo: np.ndarray,
 # ---------------------------------------------------------------------------
 
 def kinetics_vbf_production(T_exo: float, P_exo: float, y_exo: np.ndarray,
-                            eta_exo: float | str | None = 0.35) -> tuple[float, float]:
+                            eta_exo: float | str | None = 0.35,
+                            full_fugacity_vbf: bool = False) -> tuple[float, float]:
     """
     Vanden Bussche & Froment (1996) LHHW rate equations for methanol synthesis from CO2
     and reverse water-gas shift (RWGS).
@@ -182,18 +184,38 @@ def kinetics_vbf_production(T_exo: float, P_exo: float, y_exo: np.ndarray,
     - float: constant effectiveness factor (default 0.35)
     - 'dynamic': evaluates dynamic Thiele effectiveness factor eta(z)
     - callable: evaluates custom eta function
+
+    full_fugacity_vbf:
+    - False (default): evaluates VBF kinetic numerator/adsorption terms on partial pressures p_i = y_i * P
+      (matching VBF 1996 parameterization), while PR-EOS K_phi enters Keq1/Keq2 when use_real_gas_eos=True.
+    - True (when use_real_gas_eos=True): substitutes component fugacities f_i = phi_i * p_i into ALL
+      terms (df1, df2, numerator, adsorption denominator) and compares against ideal Keq(T) to avoid
+      double-counting K_phi.
     """
     P_Pa = max(float(P_exo) * 1e5 if P_exo < 1000.0 else float(P_exo), 1e4)
     P_bar = P_Pa / 1e5
     y_safe = np.maximum(y_exo, 1e-15)
     p = y_safe * P_bar
-
-    pH2   = max(p[0], 1e-15)
-    pCO2  = max(p[1], 1e-15)
-    pCO   = max(p[2], 1e-15)
-    pMeOH = max(p[3], 1e-15)
-    pH2O  = max(p[4], 1e-15)
     T = max(T_exo, 273.15)
+
+    use_full_f = bool(full_fugacity_vbf and is_use_real_gas_eos())
+    if use_full_f:
+        phi_map = calc_fugacity_coefficients_pr(T, P_bar, y_safe, species_list=SPECIES_TUBE)
+        phi_arr = np.array([phi_map[sp] for sp in SPECIES_TUBE], dtype=float)
+        f = p * phi_arr
+        keq1 = calc_keq1(T, use_real_gas_eos=False)  # f_i already includes phi_i
+        keq2 = calc_keq2(T, use_real_gas_eos=False)
+    else:
+        f = p
+        # Passed P and y to enable real-gas Peng-Robinson fugacity corrections K_phi when active
+        keq1 = calc_keq1(T, P=P_bar, y=y_safe)  # bar^-2
+        keq2 = calc_keq2(T, P=P_bar, y=y_safe)  # dimensionless
+
+    pH2   = max(f[0], 1e-15)
+    pCO2  = max(f[1], 1e-15)
+    pCO   = max(f[2], 1e-15)
+    pMeOH = max(f[3], 1e-15)
+    pH2O  = max(f[4], 1e-15)
 
     # Rate constants (mol/(kg_cat·s·bar^n))
     k1 = 1.07 * np.exp(36696.0 / (R_GAS * T))
@@ -203,11 +225,6 @@ def kinetics_vbf_production(T_exo: float, P_exo: float, y_exo: np.ndarray,
     sqrt_KH2 = 0.499 * np.exp(17197.0 / (R_GAS * T))
     KH2O = 6.62e-11 * np.exp(124119.0 / (R_GAS * T))
     K_ratio = 3453.38
-
-    # Thermodynamic equilibrium constants strictly obeying van 't Hoff equation: d(ln K)/dT = Delta H_r(T) / (R * T^2)
-    # Passed P and y to enable real-gas Peng-Robinson fugacity corrections K_phi when active
-    keq1 = calc_keq1(T, P=P_bar, y=y_safe)  # bar^-2
-    keq2 = calc_keq2(T, P=P_bar, y=y_safe)  # dimensionless
 
     # Reversible driving forces via (1 - eta) formulation ensuring microscopic reversibility:
     eta1 = (pMeOH * pH2O) / (max(keq1, 1e-30) * pCO2 * (pH2 ** 3))
@@ -493,7 +510,7 @@ def kinetics_itoh_benchmark(T_endo: float, P_endo: float, y_endo: np.ndarray,
 # ---------------------------------------------------------------------------
 
 def calc_axial_thiele_profile(sol, geom, cat_tube=None, cat_shell=None,
-                              Deff_tube: float = 2.5e-6, Deff_shell: float = 2.5e-6) -> dict:
+                              Deff_tube: float = 5.5e-7, Deff_shell: float = 6.5e-9) -> dict:
     """
     Evaluates continuous axial profiles of Thiele modulus Phi(z) and effectiveness factor eta(z)
     for tube and shell along the reactor axis from a solved reactor solution object.

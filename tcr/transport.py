@@ -1,20 +1,22 @@
 """
 Transport phenomena module for Thermally Coupled Reactor (TCR) simulation:
-- Packed-bed-to-wall heat transfer coefficients with Froment & Bischoff / Dixon (1996)
+- Packed-bed-to-wall heat transfer coefficients with Dixon (1996) Biot-dependent
   1D lumped effective resistance combining wall film resistance 1/h_w(dp) and radial bed
-  conduction resistance D / (6.133 * k_er):
-    1 / h_{i,eff} = dp_exo / (Nu_{w,i} * kg_exo) + D_in / (6.133 * k_{er,exo})
-    1 / h_{o,eff} = dp_endo / (Nu_{w,o} * kg_endo) + Dh_shell / (6.133 * k_{er,endo})
-  (Resolves Swarm Critic-11 characteristic length bug and Critic-05 radial resistance)
+  conduction resistance D / [6 * (Bi + 4)/(Bi + 3) * k_er]:
+    1 / h_{i,eff} = dp_exo / (Nu_{w,i} * kg_exo) + D_in / (6 * (Bi_i + 4)/(Bi_i + 3) * k_{er,exo})
+    1 / h_{o,eff} = dp_endo / (Nu_{w,o} * kg_endo) + Dh_shell / (6 * (Bi_o + 4)/(Bi_o + 3) * k_{er,endo})
+  with Bi = h_w * (D / 2) / k_er and authentic Li & Finlayson (1977) tube film Nu_w = 0.17 * Re_p^0.79.
+- Dynamic Bauer-Schluender (1978) effective radial thermal conductivity k_er(z) with exact
+  radial Peclet number Pe_hr = 8.0 * [2 - (1 - 2*dp/D)^2].
 - Parabolic radial peak centerline temperature calculator:
     T_centerline(z) = T_mean(z) + (q_v(z) * R_in^2) / (8 * k_er(z))
 - Variable shell thermal conductivity via Wassiljewa equation with Mason-Saxena interaction
   parameters kg_endo(T, y) supporting 3-component [C6H12, C6H6, H2] and 4-component [C6H12, C6H6, H2, Ar]
-  shell mixtures, including shorthand aliases [CH, B, H2, Ar] (Swarm Critic-10)
+  shell mixtures, including shorthand aliases [CH, B, H2, Ar]
 - Boiling water coolant jacket film coefficient for conventional reactor
 - Cylindrical tube wall conductive resistance
 - Overall dynamic heat transfer coefficient U(z)
-- Ergun packed-bed momentum balances
+- Ergun (1952) / Eisfeld-Schnitzlein (2001) packed-bed momentum balances
 """
 
 from typing import Union, List, Dict, Optional
@@ -186,19 +188,44 @@ calc_kg_shell = calc_kg_endo_wassiljewa
 calc_kg_endo = calc_kg_endo_wassiljewa
 
 # ---------------------------------------------------------------------------
-# Effective Radial Thermal Conductivity (Bauer & Schlünder / Froment / Dixon)
+# Effective Radial Thermal Conductivity (Bauer & Schluender / Froment / Dixon)
 # ---------------------------------------------------------------------------
-def calc_ker(Re_p: float, Pr: float, kg: float, Pe_hr: float = 9.0, ker_stagnant: float = 0.22) -> float:
+def calc_pe_hr_bauer_schlunder(dp: float, D: float) -> float:
+    """
+    Computes the Bauer-Schluender (1978) radial Peclet number for spheres in packed beds:
+      Pe_hr = 8.0 * [2.0 - (1.0 - 2.0 * dp / D)^2]
+    Evaluates to 11.9432 for tube (dp = 0.00547 m, D_in = 0.038 m).
+    """
+    ratio = min(max(2.0 * float(dp) / max(float(D), 1e-9), 0.0), 1.99)
+    return float(8.0 * (2.0 - (1.0 - ratio) ** 2))
+
+
+def calc_ker(
+    Re_p: float,
+    Pr: float,
+    kg: float,
+    Pe_hr: Optional[float] = None,
+    ker_stagnant: float = 0.22,
+    dp: Optional[float] = None,
+    D: Optional[float] = None,
+) -> float:
     """
     Computes effective radial thermal conductivity of packed bed k_er (W/(m·K))
     combining stagnant bed conduction and turbulent dispersion:
       k_er = k_er^0 + (Re_p * Pr / Pe_hr) * k_g
-    (Bauer & Schlünder 1978; Froment, Bischoff & De Wilde 2011 Section 3.4.1; Dixon 1996; Swarm Critic-05)
+    where Pe_hr = 8.0 * [2 - (1 - 2*dp/D)^2] when dp and D are provided.
+    (Bauer & Schluender 1978; Froment, Bischoff & De Wilde 2011 Section 3.4.1; Dixon 1996)
     """
     Re_safe = max(float(Re_p), 1.0)
     Pr_safe = max(float(Pr), 0.01)
     kg_safe = max(float(kg), 1e-4)
-    Pe_safe = max(float(Pe_hr), 0.1)
+    if Pe_hr is not None:
+        Pe_safe = max(float(Pe_hr), 0.1)
+    elif dp is not None and D is not None and float(D) > 0.0:
+        Pe_safe = max(calc_pe_hr_bauer_schlunder(dp, D), 0.1)
+    else:
+        # Default tube Bauer-Schluender Pe_hr when geometry args omitted
+        Pe_safe = calc_pe_hr_bauer_schlunder(0.00547, 0.038)
     k_disp = (Re_safe * Pr_safe / Pe_safe) * kg_safe
     return float(ker_stagnant + k_disp)
 
@@ -238,12 +265,15 @@ def calc_centerline_temp(
 def calc_ergun_dp(u_s: float, rho_g: float, mu: float, dp: float, eps: float,
                   Dh: Optional[float] = None) -> float:
     """
-    Ergun equation for packed-bed pressure drop (Pa/m) with Eisfeld & Schnitzlein (2001)
-    wall-effect correction factors:
-      dP/dz = - [ 150 * mu * (1 - eps)^2 / (eps^3 * dp^2) * u_s * A_w + 1.75 * (1 - eps) / (eps^3 * dp) * rho_g * u_s^2 * B_w ]
+    Ergun equation for packed-bed pressure drop (Pa/m) with authentic Eisfeld & Schnitzlein (2001)
+    wall-effect correction factors for spherical packings:
+      dP/dz = - [ K1 * A_w^2 * mu * (1 - eps)^2 / (eps^3 * dp^2) * u_s
+                  + (A_w / B_w) * (1 - eps) / (eps^3 * dp) * rho_g * u_s^2 ]
     where:
+      K1 = 154
       A_w = 1 + 2 / (3 * (Dh / dp) * (1 - eps))
-      B_w = [k1 * (dp / Dh)^2 + k2]^2  (k1 = 0.45, k2 = 1.0)
+      B_w = [1.15 * (dp / Dh)^2 + 0.87]^2
+    Falls back to bare Ergun (150, 1.75) when Dh is None.
     """
     eps_safe = float(np.clip(eps, 0.05, 0.95))
     dp_safe = max(float(dp), 1e-6)
@@ -255,14 +285,15 @@ def calc_ergun_dp(u_s: float, rho_g: float, mu: float, dp: float, eps: float,
     if Dh is not None and float(Dh) > 0.0:
         Dh_over_dp = max(float(Dh) / dp_safe, 1.0)
         Aw = 1.0 + 2.0 / (3.0 * Dh_over_dp * (1.0 - eps_safe))
-        k1, k2 = 0.45, 1.0
-        Bw = (k1 * ((1.0 / Dh_over_dp) ** 2) + k2) ** 2
+        Bw = (1.15 * ((1.0 / Dh_over_dp) ** 2) + 0.87) ** 2
+        visc_coeff = 154.0 * (Aw ** 2)
+        turb_coeff = Aw / max(Bw, 1e-9)
     else:
-        Aw = 1.0
-        Bw = 1.0
+        visc_coeff = 150.0
+        turb_coeff = 1.75
 
-    term_visc = 150.0 * mu_safe * ((1.0 - eps_safe) ** 2) / ((eps_safe ** 3) * (dp_safe ** 2)) * u_s_abs * Aw
-    term_turb = 1.75 * (1.0 - eps_safe) / ((eps_safe ** 3) * dp_safe) * rho_safe * (u_s_abs ** 2) * Bw
+    term_visc = visc_coeff * mu_safe * ((1.0 - eps_safe) ** 2) / ((eps_safe ** 3) * (dp_safe ** 2)) * u_s_abs
+    term_turb = turb_coeff * (1.0 - eps_safe) / ((eps_safe ** 3) * dp_safe) * rho_safe * (u_s_abs ** 2)
     return -(term_visc + term_turb)
 
 # ---------------------------------------------------------------------------
@@ -274,15 +305,13 @@ def calc_hw_tube(
     return_details: bool = False
 ) -> Union[float, dict]:
     """
-    Computes tube-side packed-bed-to-wall effective heat transfer coefficient h_i,eff (W/(m²·K)).
+    Computes tube-side packed-bed-to-wall effective heat transfer coefficient h_i,eff (W/(m^2*K)).
     Combines:
-      1. Li & Finlayson (1977) / Froment et al. (2011) Section 3.4.2 wall film resistance 1/h_w(dp):
-         Nu_w = (h_w * dp / Kg) = 0.17 * Re_p^0.79 * Pr^(1/3)
-      2. Froment & Bischoff / Dixon (1996) 1D lumped radial bed conduction resistance:
-         1 / h_{i,eff} = dp_exo / (Nu_{w,i} * kg_exo) + D_in / (6.133 * k_{er,exo})
-
-    Fixes legacy defect where Nu_w was divided by D_in instead of particle diameter dp
-    (Swarm Critic-11 & Critic-05).
+      1. Authentic Li & Finlayson (1977) wall film correlation for spherical packings in gas beds:
+         Nu_w = (h_w * dp / kg_exo) = 0.17 * Re_p^0.79
+      2. Dixon (1996) Biot-dependent 1D lumped radial bed conduction resistance:
+         Bi_i = h_w,i * (D_in / 2) / k_er,exo
+         1 / h_{i,eff} = dp_exo / (Nu_{w,i} * kg_exo) + D_in / [6 * (Bi_i + 4) / (Bi_i + 3) * k_{er,exo}]
     """
     F_tot = max(float(np.sum(F_arr)), 1e-12)
     y = np.maximum(F_arr, 1e-15) / F_tot
@@ -290,24 +319,26 @@ def calc_hw_tube(
     canon_species = [resolve_species(sp) for sp in species_list]
     mw_avg = sum(y[i] * MW[canon_species[i]] for i in range(len(canon_species)))
     m_dot = F_tot * mw_avg
-    G = m_dot / geom.A_tube  # kg/(m²·s)
+    G = m_dot / geom.A_tube  # kg/(m^2*s)
 
     Re_p = max(G * cat.dp / trans.mu_exo, 1.0)
     cp_mean = sum(y[i] * calc_cp_species(canon_species[i], T) for i in range(len(canon_species))) / mw_avg
     kg_exo = trans.Kg_exo
     Pr = max(cp_mean * trans.mu_exo / kg_exo, 0.01)
 
-    # 1. Li & Finlayson wall film Nusselt number & film coefficient based on dp
-    Nu_w = 0.17 * (Re_p ** 0.79) * (Pr ** (1.0 / 3.0))
-    h_w_film = Nu_w * kg_exo / cat.dp  # W/(m²·K)
+    # 1. Authentic Li & Finlayson (1977) wall film Nusselt number & film coefficient based on dp
+    Nu_w = 0.17 * (Re_p ** 0.79)
+    h_w_film = Nu_w * kg_exo / cat.dp  # W/(m^2*K)
 
-    # 2. Effective radial thermal conductivity
-    k_er = calc_ker(Re_p, Pr, kg_exo)
+    # 2. Dynamic Bauer-Schluender effective radial thermal conductivity with exact Pe_hr
+    Pe_hr = calc_pe_hr_bauer_schlunder(cat.dp, geom.D_in)
+    k_er = calc_ker(Re_p, Pr, kg_exo, dp=cat.dp, D=geom.D_in)
 
-    # 3. Froment-Dixon 1D lumped effective heat transfer coefficient
-    # 1 / h_i,eff = dp_exo / (Nu_w,i * kg_exo) + D_in / (6.133 * k_er,exo)
+    # 3. Dixon (1996) Biot-dependent 1D lumped effective heat transfer coefficient
+    Bi = h_w_film * (geom.D_in / 2.0) / max(k_er, 1e-9)
+    dixon_factor = 6.0 * (Bi + 4.0) / (Bi + 3.0)
     R_film = cat.dp / max(Nu_w * kg_exo, 1e-9)
-    R_radial = geom.D_in / max(6.133 * k_er, 1e-9)
+    R_radial = geom.D_in / max(dixon_factor * k_er, 1e-9)
     h_eff = 1.0 / (R_film + R_radial)
     h_result = float(max(h_eff, 20.0))
 
@@ -318,7 +349,10 @@ def calc_hw_tube(
             'Nu_w': float(Nu_w),
             'Re_p': float(Re_p),
             'Pr': float(Pr),
+            'Pe_hr': float(Pe_hr),
             'k_er': float(k_er),
+            'Bi': float(Bi),
+            'dixon_factor': float(dixon_factor),
             'R_film': float(R_film),
             'R_radial': float(R_radial),
         }
@@ -330,14 +364,14 @@ def calc_hw_shell(
     return_details: bool = False
 ) -> Union[float, dict]:
     """
-    Computes shell-side packed-bed-to-wall effective heat transfer coefficient h_o,eff (W/(m²·K)).
+    Computes shell-side packed-bed-to-wall effective heat transfer coefficient h_o,eff (W/(m^2*K)).
     Combines:
-      1. Wall film resistance based on particle diameter dp:
+      1. Annular wall film correlation based on particle diameter dp:
          Nu_w = (h_w * dp / kg_endo) = 0.20 * Re_p^0.75 * Pr^(1/3)
-      2. Froment & Bischoff / Dixon (1996) 1D lumped radial bed conduction resistance:
-         1 / h_{o,eff} = dp_endo / (Nu_{w,o} * kg_endo) + Dh_shell / (6.133 * k_{er,endo})
-      3. Wassiljewa-Mason-Saxena composition- and temperature-dependent thermal conductivity kg_endo(T, y)
-         supporting 3-component and 4-component mixtures (Swarm Critic-10, Critic-11 & Critic-05).
+      2. Dixon (1996) Biot-dependent 1D lumped radial bed conduction resistance:
+         Bi_o = h_w,o * (Dh_shell / 2) / k_er,endo
+         1 / h_{o,eff} = dp_endo / (Nu_{w,o} * kg_endo) + Dh_shell / [6 * (Bi_o + 4) / (Bi_o + 3) * k_{er,endo}]
+      3. Wassiljewa-Mason-Saxena composition- and temperature-dependent thermal conductivity kg_endo(T, y).
     """
     F_tot = max(float(np.sum(F_arr)), 1e-12)
     y = np.maximum(F_arr, 1e-15) / F_tot
@@ -345,7 +379,7 @@ def calc_hw_shell(
     canon_species = [resolve_species(sp) for sp in species_list]
     mw_avg = sum(y[i] * MW[canon_species[i]] for i in range(len(canon_species)))
     m_dot = F_tot * mw_avg
-    G = m_dot / geom.A_shell  # kg/(m²·s)
+    G = m_dot / geom.A_shell  # kg/(m^2*s)
 
     # Variable shell thermal conductivity via Wassiljewa-Mason-Saxena
     kg_endo = calc_kg_endo_wassiljewa(T, y, canon_species)
@@ -356,15 +390,17 @@ def calc_hw_shell(
 
     # 1. Wall film Nusselt number & film coefficient based on dp
     Nu_w = 0.20 * (Re_p ** 0.75) * (Pr ** (1.0 / 3.0))
-    h_w_film = Nu_w * kg_endo / cat.dp  # W/(m²·K)
+    h_w_film = Nu_w * kg_endo / cat.dp  # W/(m^2*K)
 
-    # 2. Effective radial thermal conductivity
-    k_er = calc_ker(Re_p, Pr, kg_endo)
+    # 2. Dynamic Bauer-Schluender effective radial thermal conductivity with exact Pe_hr
+    Pe_hr = calc_pe_hr_bauer_schlunder(cat.dp, geom.Dh_shell)
+    k_er = calc_ker(Re_p, Pr, kg_endo, dp=cat.dp, D=geom.Dh_shell)
 
-    # 3. Froment-Dixon 1D lumped effective heat transfer coefficient
-    # 1 / h_o,eff = dp_endo / (Nu_w,o * kg_endo) + Dh_shell / (6.133 * k_er,endo)
+    # 3. Dixon (1996) Biot-dependent 1D lumped effective heat transfer coefficient
+    Bi = h_w_film * (geom.Dh_shell / 2.0) / max(k_er, 1e-9)
+    dixon_factor = 6.0 * (Bi + 4.0) / (Bi + 3.0)
     R_film = cat.dp / max(Nu_w * kg_endo, 1e-9)
-    R_radial = geom.Dh_shell / max(6.133 * k_er, 1e-9)
+    R_radial = geom.Dh_shell / max(dixon_factor * k_er, 1e-9)
     h_eff = 1.0 / (R_film + R_radial)
     h_result = float(max(h_eff, 20.0))
 
@@ -375,8 +411,11 @@ def calc_hw_shell(
             'Nu_w': float(Nu_w),
             'Re_p': float(Re_p),
             'Pr': float(Pr),
+            'Pe_hr': float(Pe_hr),
             'kg_endo': float(kg_endo),
             'k_er': float(k_er),
+            'Bi': float(Bi),
+            'dixon_factor': float(dixon_factor),
             'R_film': float(R_film),
             'R_radial': float(R_radial),
         }
@@ -408,8 +447,8 @@ def calc_U_tcr(T_exo: float, P_exo: float, F_exo: np.ndarray, species_exo: list,
     Computes overall heat transfer coefficient U_i (based on inner tube area) for TCR:
       1 / U_i = 1 / h_i,eff + R_wall + (D_in / D_out) * (1 / h_o,eff)
     where:
-      1 / h_i,eff = dp_exo / (Nu_w,i * kg_exo) + D_in / (6.133 * k_er,exo)
-      1 / h_o,eff = dp_endo / (Nu_w,o * kg_endo) + Dh_shell / (6.133 * k_er,endo)
+      1 / h_i,eff = dp_exo / (Nu_w,i * kg_exo) + D_in / (6 * (Bi_i + 4)/(Bi_i + 3) * k_er,exo)
+      1 / h_o,eff = dp_endo / (Nu_w,o * kg_endo) + Dh_shell / (6 * (Bi_o + 4)/(Bi_o + 3) * k_er,endo)
       R_wall = (D_in / (2 * Kw)) * ln(D_out / D_in)
     Optional `ho_factor` scales the shell-side effective heat transfer coefficient h_o
     for parametric sensitivity analysis (default 1.0).
@@ -427,7 +466,7 @@ def calc_U_cmr(T_exo: float, P_exo: float, F_exo: np.ndarray, species_exo: list,
     Computes overall heat transfer coefficient U_i for conventional boiling water reactor (CMR):
       1 / U_i = 1 / h_i,eff + R_wall + (D_in / D_out) * (1 / h_cool)
     where:
-      1 / h_i,eff = dp_exo / (Nu_w,i * kg_exo) + D_in / (6.133 * k_er,exo)
+      1 / h_i,eff = dp_exo / (Nu_w,i * kg_exo) + D_in / (6 * (Bi_i + 4)/(Bi_i + 3) * k_er,exo)
       R_wall = (D_in / (2 * Kw)) * ln(D_out / D_in)
     """
     h_i = calc_hw_tube(T_exo, P_exo, F_exo, species_exo, geom, cat_exo, trans)

@@ -9,9 +9,9 @@
 #   (DELTA_S_R_298 = 362.96 J/(mol*K), van 't Hoff slope -dH_r/R = -24,704 K, correcting
 #   Khademi et al. 2009 Table 4 erroneous Kp exponent +3190 K / -3190 K) paired with
 #   Itoh (1987) and Khademi et al. (2009) rate and benzene adsorption parameters.
-# - Transport & hydraulics: Dixon (1997) / Li & Finlayson (1977) wall heat transfer,
+# - Transport & hydraulics: Dixon (1996) / Li & Finlayson (1977) wall heat transfer,
 #   unified dynamic Bauer-Schluender effective radial conductivity k_er,
-#   Wassiljewa-Mason-Saxena gas mixture thermal conductivity, and Ergun (1952) /
+#   Wassiljewa-Mason-Saxena shell gas mixture thermal conductivity, and Ergun (1952) /
 #   Eisfeld-Schnitzlein (2001) packed-bed pressure drop.
 
 geometry:
@@ -42,7 +42,7 @@ geometry:
   Kw:
     value: 48.0
     unit: "W/(m·K)"
-    source: "Khademi et al. (2009), Table 7; Incropera & DeWitt (2007), carbon steel tube wall"
+    source: "Khademi et al. (2009), Table 7; ASME SA-213 T22 (2.25Cr-1Mo alloy steel) tube material with benchmark Kw = 48.0 W/(m·K)"
 
 catalyst:
   tube:
@@ -164,7 +164,7 @@ transport:
       source: "Industrial Lurgi commercial boiling-water reactor baseline coolant temperature"
   wall_heat_transfer:
     correlation: "Dixon_Li_Finlayson"
-    source: "Dixon (1997) & Li & Finlayson (1977) wall heat transfer; unified dynamic Bauer-Schluender k_er; Wassiljewa-Mason-Saxena mixture conductivity; Ergun (1952) & Eisfeld-Schnitzlein (2001) pressure drop"
+    source: "Dixon (1996) & Li & Finlayson (1977) wall heat transfer; unified dynamic Bauer-Schluender k_er; Wassiljewa-Mason-Saxena shell mixture conductivity; Ergun (1952) & Eisfeld-Schnitzlein (2001) pressure drop"
     Kg_exo: 0.12
     Kg_endo: 0.04
     mu_exo: 1.8e-5

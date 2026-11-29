@@ -266,6 +266,21 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
     cmr_opt_vs_iso_gap = iso_035_net - c_opt_y_net
 
     eos_diff_pp = float(_require(eos_cmp, "diff_pct_points", "otp_and_eos_audit.eos_comparison.diff_pct_points"))
+    eos_cmr_blk = _require(eos_cmp, "cmr_optimized", "eos_comparison.cmr_optimized")
+    eos_cmr_kphi = _require(eos_cmr_blk, "pr_eos_kphi_z_only", "eos_comparison.cmr_optimized.pr_eos_kphi_z_only")
+    eos_cmr_full = _require(eos_cmr_blk, "pr_eos_full_fugacity", "eos_comparison.cmr_optimized.pr_eos_full_fugacity")
+    eos_tcr_blk = _require(eos_cmp, "tcr_knee", "eos_comparison.tcr_knee")
+    eos_tcr_ideal = _require(eos_tcr_blk, "ideal", "eos_comparison.tcr_knee.ideal")
+    eos_tcr_kphi = _require(eos_tcr_blk, "pr_eos_kphi_z_only", "eos_comparison.tcr_knee.pr_eos_kphi_z_only")
+    eos_tcr_full = _require(eos_tcr_blk, "pr_eos_full_fugacity", "eos_comparison.tcr_knee.pr_eos_full_fugacity")
+    rep_fugs = _require(eos_cmp, "representative_fugacities", "eos_comparison.representative_fugacities")
+    cmr_hot_fug = _require(rep_fugs, "cmr_hotspot", "representative_fugacities.cmr_hotspot")
+    cmr_hot_phi = _require(cmr_hot_fug, "phi", "representative_fugacities.cmr_hotspot.phi")
+    tcr_hot_fug = _require(rep_fugs, "tcr_knee_hotspot", "representative_fugacities.tcr_knee_hotspot")
+    wc = _require(sens, "bed_lifting_wall_channeling", "sensitivity_analysis.bed_lifting_wall_channeling")
+    knee_hoop = _require(knee, "hoop_stress", "tcr_nsga2_optimum.hoop_stress")
+    ble_req = _require(results, "battery_limit_energy", "battery_limit_energy")
+    ble_ext_range = _require(ble_req, "extractive_distillation_range_MW", "battery_limit_energy.extractive_distillation_range_MW")
 
     # Hydraulic bed-lifting flags
     co_hold_down = bool(_require(co, "requires_hold_down_grid", "cocurrent_baseline.requires_hold_down_grid"))
@@ -484,6 +499,45 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "eos.diff_pct_points": _format_signed(eos_diff_pp, 2),
         "eos.T_max_ideal": f"{float(_require(eos_cmp, 'T_max_ideal', 'otp_and_eos_audit.eos_comparison.T_max_ideal')):.1f}",
         "eos.T_max_real_eos": f"{float(_require(eos_cmp, 'T_max_real_eos', 'otp_and_eos_audit.eos_comparison.T_max_real_eos')):.1f}",
+        "eos.kij": f"{float(_require(eos_cmp, 'kij', 'eos_comparison.kij')):.1f}",
+        "eos.cmr.kphi_z.yield_net": f"{float(_require(eos_cmr_kphi, 'yield_net_COx', 'eos_cmr_kphi.yield_net_COx')):.2f}",
+        "eos.cmr.kphi_z.T_max": f"{float(_require(eos_cmr_kphi, 'T_max_exo', 'eos_cmr_kphi.T_max_exo')):.1f}",
+        "eos.cmr.kphi_z.diff_pp": _format_signed(float(_require(eos_cmr_kphi, 'diff_vs_ideal_pp', 'eos_cmr_kphi.diff_vs_ideal_pp')), 2),
+        "eos.cmr.full.yield_net": f"{float(_require(eos_cmr_full, 'yield_net_COx', 'eos_cmr_full.yield_net_COx')):.2f}",
+        "eos.cmr.full.T_max": f"{float(_require(eos_cmr_full, 'T_max_exo', 'eos_cmr_full.T_max_exo')):.1f}",
+        "eos.cmr.full.diff_pp": _format_signed(float(_require(eos_cmr_full, 'diff_vs_ideal_pp', 'eos_cmr_full.diff_vs_ideal_pp')), 2),
+        "eos.tcr_knee.T_exo_0": f"{float(_require(eos_tcr_blk, 'T_exo_0_K', 'eos_tcr_blk.T_exo_0_K')):.1f}",
+        "eos.tcr_knee.T_endo_0": f"{float(_require(eos_tcr_blk, 'T_endo_0_K', 'eos_tcr_blk.T_endo_0_K')):.1f}",
+        "eos.tcr_knee.ideal.yield_net": f"{float(_require(eos_tcr_ideal, 'yield_net_COx', 'eos_tcr_ideal.yield_net_COx')):.2f}",
+        "eos.tcr_knee.ideal.T_max": f"{float(_require(eos_tcr_ideal, 'T_max_exo', 'eos_tcr_ideal.T_max_exo')):.1f}",
+        "eos.tcr_knee.kphi_z.yield_net": f"{float(_require(eos_tcr_kphi, 'yield_net_COx', 'eos_tcr_kphi.yield_net_COx')):.2f}",
+        "eos.tcr_knee.kphi_z.T_max": f"{float(_require(eos_tcr_kphi, 'T_max_exo', 'eos_tcr_kphi.T_max_exo')):.1f}",
+        "eos.tcr_knee.kphi_z.diff_pp": _format_signed(float(_require(eos_tcr_kphi, 'diff_vs_ideal_pp', 'eos_tcr_kphi.diff_vs_ideal_pp')), 2),
+        "eos.tcr_knee.full.yield_net": f"{float(_require(eos_tcr_full, 'yield_net_COx', 'eos_tcr_full.yield_net_COx')):.2f}",
+        "eos.tcr_knee.full.T_max": f"{float(_require(eos_tcr_full, 'T_max_exo', 'eos_tcr_full.T_max_exo')):.1f}",
+        "eos.tcr_knee.full.diff_pp": _format_signed(float(_require(eos_tcr_full, 'diff_vs_ideal_pp', 'eos_tcr_full.diff_vs_ideal_pp')), 2),
+        "eos.cmr_hot.phi_MeOH": f"{float(_require(cmr_hot_phi, 'CH3OH', 'cmr_hot_phi.CH3OH')):.3f}",
+        "eos.cmr_hot.phi_H2O": f"{float(_require(cmr_hot_phi, 'H2O', 'cmr_hot_phi.H2O')):.3f}",
+        "eos.cmr_hot.phi_H2": f"{float(_require(cmr_hot_phi, 'H2', 'cmr_hot_phi.H2')):.3f}",
+        "eos.cmr_hot.K_phi1": f"{float(_require(cmr_hot_fug, 'K_phi1', 'cmr_hot_fug.K_phi1')):.3f}",
+        "eos.cmr_hot.K_phi2": f"{float(_require(cmr_hot_fug, 'K_phi2', 'cmr_hot_fug.K_phi2')):.3f}",
+        "eos.tcr_hot.K_phi1": f"{float(_require(tcr_hot_fug, 'K_phi1', 'tcr_hot_fug.K_phi1')):.3f}",
+        "eos.tcr_hot.K_phi2": f"{float(_require(tcr_hot_fug, 'K_phi2', 'tcr_hot_fug.K_phi2')):.3f}",
+
+        # --- ASME SA-213 T22 & Battery-Limit Audit Extensions ---
+        "tcr_nsga2_optimum.S_allow_MPa": f"{float(_require(knee_hoop, 'S_allow_MPa', 'tcr_nsga2_optimum.hoop_stress.S_allow_MPa')):.1f}",
+        "ble.fehe_recovered_cmr_MW": f"{float(_require(ble_req, 'fehe_recovered_cmr_MW', 'battery_limit_energy.fehe_recovered_cmr_MW')):.2f}",
+        "ble.cmr_pinched_net_heating_MW": f"{float(_require(ble_req, 'cmr_pinched_net_heating_MW', 'battery_limit_energy.cmr_pinched_net_heating_MW')):.2f}",
+        "ble.fehe_recovered_tcr_MW": f"{float(_require(ble_req, 'fehe_recovered_tcr_MW', 'battery_limit_energy.fehe_recovered_tcr_MW')):.2f}",
+        "ble.tcr_pinched_net_heating_MW": f"{float(_require(ble_req, 'tcr_pinched_net_heating_MW', 'battery_limit_energy.tcr_pinched_net_heating_MW')):.2f}",
+        "ble.delta_pinched_MW": _format_signed(float(_require(ble_req, 'delta_tcr_minus_cmr_pinched_net_thermal_MW', 'battery_limit_energy.delta_tcr_minus_cmr_pinched_net_thermal_MW')), 2),
+        "ble.shell_flash_c6_vapor_slip_pct": f"{float(_require(ble_req, 'shell_flash_c6_vapor_slip_pct', 'battery_limit_energy.shell_flash_c6_vapor_slip_pct')):.2f}",
+        "ble.psa_3stage_adiabatic_full_cofeed_MW": f"{float(_require(ble_req, 'psa_3stage_adiabatic_full_cofeed_MW', 'battery_limit_energy.psa_3stage_adiabatic_full_cofeed_MW')):.2f}",
+        "ble.extractive_range_min_MW": f"{float(ble_ext_range[0]):.2f}",
+        "ble.extractive_range_max_MW": f"{float(ble_ext_range[1]):.2f}",
+        "wc.bed_lifting_ratio_045_fixed_rho_b": f"{float(_require(wc, 'bed_lifting_ratio_eps_045_fixed_rho_b', 'wc.bed_lifting_ratio_eps_045_fixed_rho_b')):.2f}",
+        "wc.bed_lifting_ratio_045_fixed_rho_p": f"{float(_require(wc, 'bed_lifting_ratio_eps_045_fixed_rho_p', 'wc.bed_lifting_ratio_eps_045_fixed_rho_p')):.2f}",
+        "wc.dP_shell_045_bar": f"{float(_require(wc, 'dP_shell_eps_045_bar', 'wc.dP_shell_eps_045_bar')):.2f}",
 
         # --- Dynamic Tables ---
         "table_eta_sweep": _build_eta_sweep_table(sens),

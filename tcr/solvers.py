@@ -17,7 +17,7 @@ from .kinetics import (
     kinetics_vbf_production, kinetics_ch_production,
     kinetics_graaf_benchmark, kinetics_itoh_benchmark
 )
-from .transport import calc_U_tcr, calc_U_cmr, calc_ergun_dp
+from .transport import calc_U_tcr, calc_U_cmr, calc_ergun_dp, calc_hw_tube
 
 SPECIES_TUBE = ['H2', 'CO2', 'CO', 'CH3OH', 'H2O', 'CH4', 'N2']
 SPECIES_SHELL = ['C6H12', 'C6H6', 'H2', 'Ar']
@@ -26,12 +26,18 @@ SPECIES_SHELL = ['C6H12', 'C6H6', 'H2', 'Ar']
 def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.ndarray,
                                          cat_exo: CatalystBedConfig, geom: ReactorGeometry,
                                          kinetics_mode: str = "production_vbf",
-                                         use_dynamic_thiele: bool = True) -> tuple[float, float, float, float]:
+                                         use_dynamic_thiele: bool = False,
+                                         trans: TransportConfig | None = None,
+                                         F_exo_tot: float = 0.640,
+                                         Q_wall: float | None = None,
+                                         full_fugacity_vbf: bool = False) -> tuple[float, float, float, float]:
     """
     Evaluates tube-side reaction rates using 2-point Gauss-Legendre quadrature
     across the parabolic radial temperature profile:
         T(r, z) = T_mean(z) + Delta_T_rad(z) * (1 - 2*(r/R)^2)
-    at radial quadrature nodes (r/R)^2 = 0.5 - sqrt(3)/6 and 0.5 + sqrt(3)/6.
+    at radial quadrature nodes (r/R)^2 = 0.5 - sqrt(3)/6 and 0.5 + sqrt(3)/6,
+    using dynamic Bauer-Schluender k_er(z) and local radial wall heat flux q_v = |Q_wall| / A_tube
+    (consistent with tcr.metrics._calc_unified_centerline_max).
 
     Returns:
         (r_meoh, r_rwgs, dH_meoh, dH_rwgs)
@@ -41,23 +47,45 @@ def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.n
         return float(r1 + r3), float(r2 - r1), calc_dH_rxn_meoh(T_exo), calc_dH_rxn_rwgs(T_exo)
 
     eff_eta = "dynamic" if use_dynamic_thiele else cat_exo.eta
-
-    # Preliminary rates at cup-average temperature to compute local volumetric heat release q_v:
-    r_m_pre, r_r_pre = kinetics_vbf_production(T_exo, P_exo, y_exo, eff_eta)
     dH_m = calc_dH_rxn_meoh(T_exo)
     dH_r = calc_dH_rxn_rwgs(T_exo)
 
-    q_v = cat_exo.rho_b * ((-dH_m) * r_m_pre + (-dH_r) * r_r_pre)
-    k_er = 2.20  # W/(m·K), packed bed effective radial thermal conductivity
-    delta_T_rad = max(q_v * (geom.R_in ** 2) / (8.0 * k_er), 0.0)
+    trans_eff = (
+        trans
+        if trans is not None
+        else TransportConfig(
+            h_cool=6000.0, T_coolant=503.15,
+            Kg_exo=0.12, Kg_endo=0.04, mu_exo=1.8e-5, mu_endo=1.2e-5,
+        )
+    )
+    F_arr = np.asarray(y_exo, dtype=float) * float(F_exo_tot)
+    k_er = float(
+        calc_hw_tube(
+            T_exo, P_exo, F_arr, SPECIES_TUBE, geom, cat_exo, trans_eff, return_details=True
+        )["k_er"]
+    )
+
+    if Q_wall is not None:
+        q_v = abs(float(Q_wall)) / geom.A_tube
+    else:
+        r_m_pre, r_r_pre = kinetics_vbf_production(
+            T_exo, P_exo, y_exo, eff_eta, full_fugacity_vbf=full_fugacity_vbf
+        )
+        q_v = cat_exo.rho_b * ((-dH_m) * r_m_pre + (-dH_r) * r_r_pre)
+
+    delta_T_rad = max(q_v * (geom.R_in ** 2) / (8.0 * max(k_er, 1e-4)), 0.0)
 
     # 2-point Gauss-Legendre quadrature nodes across parabolic radial profile:
     sqrt3_over_3 = 0.5773502691896257
     T1 = T_exo + delta_T_rad * sqrt3_over_3
     T2 = max(T_exo - delta_T_rad * sqrt3_over_3, 273.15)
 
-    r_m1, r_r1 = kinetics_vbf_production(T1, P_exo, y_exo, eff_eta)
-    r_m2, r_r2 = kinetics_vbf_production(T2, P_exo, y_exo, eff_eta)
+    r_m1, r_r1 = kinetics_vbf_production(
+        T1, P_exo, y_exo, eff_eta, full_fugacity_vbf=full_fugacity_vbf
+    )
+    r_m2, r_r2 = kinetics_vbf_production(
+        T2, P_exo, y_exo, eff_eta, full_fugacity_vbf=full_fugacity_vbf
+    )
 
     r_meoh_eff = 0.5 * (r_m1 + r_m2)
     r_rwgs_eff = 0.5 * (r_r1 + r_r2)
@@ -165,8 +193,9 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
                                    bvp_tol: float = 1e-3,
                                    max_nodes: int = 1000,
                                    assert_pass: bool = True,
-                                   use_dynamic_thiele: bool = True,
-                                   ho_factor: float = 1.0) -> dict:
+                                   use_dynamic_thiele: bool = False,
+                                   ho_factor: float = 1.0,
+                                   full_fugacity_vbf: bool = False) -> dict:
     """
     Cross-verifies the Under-Relaxed Picard BVP solution against scipy.integrate.solve_bvp (collocation)
     across all 14 state variables (< 0.2% maximum relative deviation).
@@ -195,10 +224,14 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
             y_t = F_t / F_tot_t
             y_s = F_s / F_tot_s
 
+            U_loc = calc_U_tcr(T_t, P_t, F_t, SPECIES_TUBE, T_s, P_s, F_s, species_shell, geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
+            Q_wall = U_loc * geom.a_H * (T_t - T_s)
+
             if kinetics_mode == "production_vbf":
                 r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                     T_t, P_t, y_t, cat_exo, geom, kinetics_mode="production_vbf",
-                    use_dynamic_thiele=use_dynamic_thiele
+                    use_dynamic_thiele=use_dynamic_thiele, trans=trans,
+                    F_exo_tot=F_tot_t, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
                 )
                 eff_endo = "dynamic" if use_dynamic_thiele else cat_endo.eta
                 r_ch = kinetics_ch_production(T_s, P_s, y_s, eta_endo=eff_endo)
@@ -228,8 +261,6 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
             if len_endo > 3:
                 dS[10:7+len_endo, j] = 0.0
 
-            U_loc = calc_U_tcr(T_t, P_t, F_t, SPECIES_TUBE, T_s, P_s, F_s, species_shell, geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
-            Q_wall = U_loc * geom.a_H * (T_t - T_s)
             FCp_t = sum(F_t[i] * calc_cp_species(SPECIES_TUBE[i], T_t) for i in range(7))
             FCp_s = sum(F_s[i] * calc_cp_species(species_shell[i], T_s) for i in range(len_endo))
             Q_rxn_t = geom.A_tube * cat_exo.rho_b * ((-dH_meoh) * r_meoh + (-dH_rwgs) * r_rwgs)
@@ -331,7 +362,8 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
                        sol_cfg: SolverConfig, y0: np.ndarray, T0: float, P0: float,
                        F_total0: float, T_coolant: float = 503.15,
                        kinetics_mode: str = "production_vbf",
-                       use_dynamic_thiele: bool = True) -> object:
+                       use_dynamic_thiele: bool = False,
+                       full_fugacity_vbf: bool = False) -> object:
     """
     Solves conventional methanol reactor cooled by boiling water jacket.
     State vector: [F_exo (7), T_exo, P_exo]
@@ -349,10 +381,15 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
         F_tot = np.sum(F_exo)
         y_exo = F_exo / F_tot
 
+        # Dynamic overall heat transfer coefficient with boiling water jacket
+        U_local = calc_U_cmr(T_exo, P_exo, F_exo, SPECIES_TUBE, geom, cat, trans)
+        Q_wall = U_local * geom.a_H * (T_exo - T_coolant)
+
         if kinetics_mode == "production_vbf":
             r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                 T_exo, P_exo, y_exo, cat, geom, kinetics_mode="production_vbf",
-                use_dynamic_thiele=use_dynamic_thiele
+                use_dynamic_thiele=use_dynamic_thiele, trans=trans,
+                F_exo_tot=F_tot, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
             )
         else:
             r1, r2, r3 = kinetics_graaf_benchmark(T_exo, P_exo, y_exo, cat.eta)
@@ -372,10 +409,6 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
 
         # Exact temperature-dependent heat capacity flow (W/K)
         FCp = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
-
-        # Dynamic overall heat transfer coefficient with boiling water jacket
-        U_local = calc_U_cmr(T_exo, P_exo, F_exo, SPECIES_TUBE, geom, cat, trans)
-        Q_wall = U_local * geom.a_H * (T_exo - T_coolant)
 
         Q_rxn = geom.A_tube * cat.rho_b * ((-dH_meoh) * r_meoh + (-dH_rwgs) * r_rwgs)
         dT = (Q_rxn - Q_wall) / max(FCp, 1e-3)
@@ -415,11 +448,19 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
     sol.Q_wall_tube_arr = sol.Q_wall_tube
     sol.Q_wall_shell_arr = sol.Q_wall_shell
 
-    # Volumetric heat transfer rate and centerline temperature profile (Swarm Critic-05)
+    # Volumetric heat transfer rate and centerline temperature profile (dynamic Bauer-Schluender k_er)
     R_in = geom.D_in / 2.0
-    k_er = 2.20  # W/(m·K), packed bed effective radial thermal conductivity
+    k_er_arr = np.array([
+        float(
+            calc_hw_tube(
+                float(sol.y[7, i]), float(sol.y[8, i]), sol.y[0:7, i],
+                SPECIES_TUBE, geom, cat, trans, return_details=True
+            )["k_er"]
+        )
+        for i in range(n_pts)
+    ])
     q_vol_arr = np.abs(Q_wall_arr) / geom.A_tube
-    T_centerline_arr = sol.y[7, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er)
+    T_centerline_arr = sol.y[7, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er_arr)
     sol.q_vol_arr = FluxArray(q_vol_arr, z_grid=sol.t)
     sol.T_centerline_arr = FluxArray(T_centerline_arr, z_grid=sol.t)
     sol.P_shell_out = None
@@ -434,8 +475,10 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
                     y_exo_0: np.ndarray, T_exo_0: float, P_exo_0: float, F_exo_total_0: float,
                     y_endo_0: np.ndarray, T_endo_0: float, P_endo_0: float, F_endo_total_0: float,
                     kinetics_mode: str = "production_vbf",
-                    use_dynamic_thiele: bool = True,
-                    ho_factor: float = 1.0) -> object:
+                    use_dynamic_thiele: bool = False,
+                    ho_factor: float = 1.0,
+                    full_fugacity_vbf: bool = False,
+                    isobaric_shell: bool = False) -> object:
     """
     Solves Co-Current TCR (IVP from z=0 to z=L) using Radau IIA.
     State vector: [F_exo (7), F_endo (len_endo), T_exo, T_endo, P_exo, P_endo]
@@ -464,10 +507,17 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         if raw_F_CH <= 0.0:
             y_endo[0] = 0.0
 
+        # Dynamic overall U evaluated from local states of both streams
+        U_local = calc_U_tcr(T_exo, P_exo, F_exo, SPECIES_TUBE,
+                             T_endo, P_endo, F_endo, species_shell,
+                             geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
+        Q_wall = U_local * geom.a_H * (T_exo - T_endo)
+
         if kinetics_mode == "production_vbf":
             r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                 T_exo, P_exo, y_exo, cat_exo, geom, kinetics_mode="production_vbf",
-                use_dynamic_thiele=use_dynamic_thiele
+                use_dynamic_thiele=use_dynamic_thiele, trans=trans,
+                F_exo_tot=F_exo_tot, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
             )
             eff_eta_endo = "dynamic" if use_dynamic_thiele else cat_endo.eta
             r_ch = kinetics_ch_production(T_endo, P_endo, y_endo, eta_endo=eff_eta_endo)
@@ -502,12 +552,6 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         dF_endo[1] = geom.A_shell * cat_endo.rho_b * (r_ch_eff)
         dF_endo[2] = geom.A_shell * cat_endo.rho_b * (3.0 * r_ch_eff)
 
-        # Dynamic overall U evaluated from local states of both streams
-        U_local = calc_U_tcr(T_exo, P_exo, F_exo, SPECIES_TUBE,
-                             T_endo, P_endo, F_endo, species_shell,
-                             geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
-        Q_wall = U_local * geom.a_H * (T_exo - T_endo)
-
         FCp_exo = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
         FCp_endo = sum(F_endo[i] * calc_cp_species(species_shell[i], T_endo) for i in range(len_endo))
 
@@ -527,10 +571,13 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         u_exo = (Z_exo * F_exo_tot * R_GAS * T_exo) / (P_exo * geom.A_tube)
         dP_exo = calc_ergun_dp(u_exo, rho_exo, trans.mu_exo, cat_exo.dp, cat_exo.eps, Dh=geom.Dh_tube)
 
-        mw_endo = sum(y_endo[i] * MW[species_shell[i]] for i in range(len_endo))
-        rho_endo = (P_endo * mw_endo) / (R_GAS * T_endo)
-        u_endo = (F_endo_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
-        dP_endo = calc_ergun_dp(u_endo, rho_endo, trans.mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+        if isobaric_shell:
+            dP_endo = 0.0
+        else:
+            mw_endo = sum(y_endo[i] * MW[species_shell[i]] for i in range(len_endo))
+            rho_endo = (P_endo * mw_endo) / (R_GAS * T_endo)
+            u_endo = (F_endo_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
+            dP_endo = calc_ergun_dp(u_endo, rho_endo, trans.mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
 
         return np.concatenate([dF_exo, dF_endo, [dT_exo, dT_endo, dP_exo, dP_endo]])
 
@@ -562,11 +609,19 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
     sol.Q_wall_tube_arr = sol.Q_wall_tube
     sol.Q_wall_shell_arr = sol.Q_wall_shell
 
-    # Volumetric heat transfer rate and centerline temperature profile (Swarm Critic-05)
+    # Volumetric heat transfer rate and centerline temperature profile (dynamic Bauer-Schluender k_er)
     R_in = geom.D_in / 2.0
-    k_er = 2.20  # W/(m·K), packed bed effective radial thermal conductivity
+    k_er_arr = np.array([
+        float(
+            calc_hw_tube(
+                float(sol.y[7+len_endo, i]), float(sol.y[9+len_endo, i]), sol.y[0:7, i],
+                SPECIES_TUBE, geom, cat_exo, trans, return_details=True
+            )["k_er"]
+        )
+        for i in range(n_pts)
+    ])
     q_vol_arr = np.abs(Q_wall_arr) / geom.A_tube
-    T_centerline_arr = sol.y[7+len_endo, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er)
+    T_centerline_arr = sol.y[7+len_endo, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er_arr)
     sol.q_vol_arr = FluxArray(q_vol_arr, z_grid=sol.t)
     sol.T_centerline_arr = FluxArray(T_centerline_arr, z_grid=sol.t)
     sol.P_shell_out = float(sol.y[10+len_endo, -1] / 1e5)
@@ -586,8 +641,9 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
                          y_exo_0: np.ndarray, T_exo_0: float, P_exo_0: float, F_exo_total_0: float,
                          y_endo_0: np.ndarray, T_endo_0: float, P_endo_0: float, F_endo_total_0: float,
                          kinetics_mode: str = "production_vbf", cross_check_bvp: bool = False,
-                         use_dynamic_thiele: bool = True,
-                         ho_factor: float = 1.0) -> tuple[object, dict]:
+                         use_dynamic_thiele: bool = False,
+                         ho_factor: float = 1.0,
+                         full_fugacity_vbf: bool = False) -> tuple[object, dict]:
     """
     Solves Counter-Current TCR (Two-Point BVP) via Under-Relaxed Picard Fixed-Point Iteration.
     - Tube integrates forward from z = 0 to L given interpolated shell fields.
@@ -634,10 +690,17 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
             P_s = float(np.interp(z, z_grid, P_shell_prof))
             F_s = np.array([float(np.interp(z, z_grid, F_shell_prof[k, :])) for k in range(len_endo)])
 
+            # Local U(z) from local states
+            U_local = calc_U_tcr(T_exo, P_exo, F_exo, SPECIES_TUBE,
+                                 T_s, P_s, F_s, species_shell,
+                                 geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
+            Q_wall = U_local * geom.a_H * (T_exo - T_s)
+
             if kinetics_mode == "production_vbf":
                 r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                     T_exo, P_exo, y_exo, cat_exo, geom, kinetics_mode="production_vbf",
-                    use_dynamic_thiele=use_dynamic_thiele
+                    use_dynamic_thiele=use_dynamic_thiele, trans=trans,
+                    F_exo_tot=F_tot, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
                 )
             else:
                 r1, r2, r3 = kinetics_graaf_benchmark(T_exo, P_exo, y_exo, cat_exo.eta)
@@ -652,12 +715,6 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
             dF[2] = geom.A_tube * cat_exo.rho_b * (r_rwgs)
             dF[3] = geom.A_tube * cat_exo.rho_b * (r_meoh)
             dF[4] = geom.A_tube * cat_exo.rho_b * (r_meoh + r_rwgs)
-
-            # Local U(z) from local states
-            U_local = calc_U_tcr(T_exo, P_exo, F_exo, SPECIES_TUBE,
-                                 T_s, P_s, F_s, species_shell,
-                                 geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
-            Q_wall = U_local * geom.a_H * (T_exo - T_s)
 
             FCp = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
             Q_rxn = geom.A_tube * cat_exo.rho_b * ((-dH_meoh) * r_meoh + (-dH_rwgs) * r_rwgs)
@@ -843,11 +900,19 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
     sol_final.Q_wall_tube_arr = sol_final.Q_wall_tube
     sol_final.Q_wall_shell_arr = sol_final.Q_wall_shell
 
-    # Volumetric heat transfer rate and centerline temperature profile (Swarm Critic-05)
+    # Volumetric heat transfer rate and centerline temperature profile (dynamic Bauer-Schluender k_er)
     R_in = geom.D_in / 2.0
-    k_er = 2.20  # W/(m·K), packed bed effective radial thermal conductivity
+    k_er_arr = np.array([
+        float(
+            calc_hw_tube(
+                float(sol_final.y[7+len_endo, i]), float(sol_final.y[9+len_endo, i]), sol_final.y[0:7, i],
+                SPECIES_TUBE, geom, cat_exo, trans, return_details=True
+            )["k_er"]
+        )
+        for i in range(z_points)
+    ])
     q_vol_arr = np.abs(Q_wall_arr) / geom.A_tube
-    T_centerline_arr = sol_final.y[7+len_endo, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er)
+    T_centerline_arr = sol_final.y[7+len_endo, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er_arr)
     sol_final.q_vol_arr = FluxArray(q_vol_arr, z_grid=z_grid)
     sol_final.T_centerline_arr = FluxArray(T_centerline_arr, z_grid=z_grid)
     sol_final.P_shell_out = float(P_shell_new[0] / 1e5)
@@ -880,7 +945,8 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
             y_endo_0, T_endo_0, P_endo_0, F_endo_total_0,
             kinetics_mode=kinetics_mode,
             use_dynamic_thiele=use_dynamic_thiele,
-            ho_factor=ho_factor
+            ho_factor=ho_factor,
+            full_fugacity_vbf=full_fugacity_vbf
         )
         info['bvp_cross_check'] = cross_res
         info['max_relative_deviation'] = cross_res['max_rel_deviation']

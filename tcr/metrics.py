@@ -5,13 +5,14 @@ independent stream enthalpy balance closures, and yield definitions.
 
 import numpy as np
 from scipy.integrate import simpson
+from scipy.optimize import brentq
 from .thermo import (
     R_GAS, calc_enthalpy_species, calc_dH_rxn_meoh, calc_dH_rxn_rwgs, calc_dH_rxn_ch,
     MW
 )
 from .geometry import ReactorGeometry
 from .config import CatalystBedConfig, TransportConfig
-from .transport import calc_hw_tube
+from .transport import calc_hw_tube, calc_ker
 
 def _integrate_flux(y: np.ndarray, x: np.ndarray) -> float:
     """Computes integrated wall heat using Simpson's rule with trapezoidal fallback."""
@@ -107,10 +108,11 @@ def calc_stream_enthalpy_flow(F_arr: np.ndarray, species_list: list, T: float) -
     return float(H_tot)
 
 
-def calc_centerline_temp(T_mean: float, q_vol: float, R_in: float, k_er: float = 2.20) -> float:
+def calc_centerline_temp(T_mean: float, q_vol: float, R_in: float, k_er: float) -> float:
     """
     Computes parabolic radial peak temperature (Froment & Bischoff / Dixon):
         T_centerline = T_mean + (q_vol * R_in^2) / (8 * k_er)
+    Requires explicit local dynamic k_er (W/(m·K)).
     """
     return float(T_mean + (q_vol * (R_in ** 2)) / (8.0 * max(k_er, 1e-3)))
 
@@ -176,12 +178,14 @@ def _calc_unified_centerline_max(
 def calc_mechanical_hoop_stress(geom: ReactorGeometry,
                                  P_tube_Pa: float,
                                  P_shell_Pa: float = 1.01325e5,
-                                 S_allow_MPa: float = 138.0) -> dict[str, float]:
+                                 S_allow_MPa: float = 123.0) -> dict[str, float]:
     """
     Computes thick-wall Lamé hoop stress at the inner tube wall:
         sigma_theta = Delta_P * (D_out^2 + D_in^2) / (D_out^2 - D_in^2)
-    and verifies compliance against ASME Section VIII Div. 1 maximum allowable stress
-    for SA-213 T22 seamless alloy steel (S_allow = 138.0 MPa at 550 K).
+    and verifies compliance against ASME BPVC Section II Part D Table 1A allowable stress
+    for SA-213 T22 (2.25Cr-1Mo alloy steel) at 533 K (500 F): S_allow = 123.0 MPa (17.9 ksi).
+    Note: design_margin = S_allow / sigma_theta is the ASME allowable-stress ratio (distinct from
+    yield safety factor because S_allow already incorporates ASME Section II design factors).
     """
     delta_P_Pa = abs(P_tube_Pa - P_shell_Pa)
     delta_P_MPa = delta_P_Pa * 1e-6
@@ -189,15 +193,18 @@ def calc_mechanical_hoop_stress(geom: ReactorGeometry,
     D_i = geom.D_in
     lame_factor = (D_o ** 2 + D_i ** 2) / (D_o ** 2 - D_i ** 2)
     sigma_theta_MPa = delta_P_MPa * lame_factor
-    safety_factor = S_allow_MPa / max(sigma_theta_MPa, 1e-6)
-    is_asme_compliant = bool(safety_factor >= 1.50)
+    design_margin = S_allow_MPa / max(sigma_theta_MPa, 1e-6)
+    is_asme_compliant = bool(design_margin >= 1.0)
 
     return {
+        "material": "ASME SA-213 T22 (2.25Cr-1Mo)",
         "delta_P_bar": float(delta_P_Pa / 1e5),
         "delta_P_MPa": float(delta_P_MPa),
+        "lame_factor": float(lame_factor),
         "sigma_theta_inner_MPa": float(sigma_theta_MPa),
         "S_allow_MPa": float(S_allow_MPa),
-        "safety_factor": float(safety_factor),
+        "design_margin": float(design_margin),
+        "safety_factor": float(design_margin),
         "is_asme_compliant": is_asme_compliant
     }
 
@@ -271,17 +278,30 @@ def calc_downstream_separation_and_duties(
 
     # 3. Benzene–Cyclohexane extractive distillation reboiler duty (total C6 mixture @ 2.0 MJ/kg)
     #    & first-principles multi-stage isothermal H2 compression work (pure-H2 lower bound)
+    #    plus full co-feed 3-stage adiabatic PSA work & Raoult's Law C6 flash vapor slip
     if is_conventional:
         Q_reboiler_sep_MW = 0.0
+        extractive_distillation_range_MW = [0.0, 0.0]
         W_psa_H2_MW = 0.0
+        psa_3stage_adiabatic_full_cofeed_MW = 0.0
+        shell_flash_c6_vapor_slip_pct = 0.0
     else:
         out_idx = -1 if mode == "cocurrent" else 0
         F_endo = sol.y[7:7+len_endo, :]
+        F_CH_out = max(float(F_endo[0, out_idx]), 0.0)
+        F_Bz_out = max(float(F_endo[1, out_idx]), 0.0)
+        F_H2_out = max(float(F_endo[2, out_idx]), 0.0)
+        F_inert_out = max(float(F_endo[3, out_idx]), 0.0) if len_endo > 3 else 0.0
+
         m_dot_C6_total_kg_s = (
-            max(float(F_endo[0, out_idx]), 0.0) * MW['C6H12']
-            + max(float(F_endo[1, out_idx]), 0.0) * MW['C6H6']
+            F_CH_out * MW['C6H12']
+            + F_Bz_out * MW['C6H6']
         ) * geom.N_tubes
         Q_reboiler_sep_MW = float(m_dot_C6_total_kg_s * Q_sep_C6_MJ_per_kg)
+        extractive_distillation_range_MW = [
+            float(1.5 * m_dot_C6_total_kg_s),
+            float(2.5 * m_dot_C6_total_kg_s),
+        ]
 
         H2_prod = (F_endo[2, -1] - F_endo[2, 0]) if mode == "cocurrent" else (F_endo[2, 0] - F_endo[2, -1])
         P_shell_out_bar = max(float(sol.y[10+len_endo, out_idx]) / 1e5, 1.0)
@@ -291,7 +311,56 @@ def calc_downstream_separation_and_duties(
             * np.log(comp_ratio) * 1e-6
         )
 
+        # 3-stage adiabatic compression including 5% H2 co-feed (gamma=1.405, eta_isen=0.75)
+        gamma_h2 = 1.405
+        eta_isen = 0.75
+        n_stages = 3.0
+        r_stage = comp_ratio ** (1.0 / n_stages)
+        F_H2_total_plant = F_H2_out * geom.N_tubes
+        psa_3stage_adiabatic_full_cofeed_MW = float(
+            n_stages
+            * (F_H2_total_plant * R_GAS * T_psa_K / eta_isen)
+            * (gamma_h2 / (gamma_h2 - 1.0))
+            * (r_stage ** ((gamma_h2 - 1.0) / gamma_h2) - 1.0)
+            * 1e-6
+        )
+
+        # Raoult's Law C6 vapor slip at T_flash = 308.15 K and P_shell_out_bar (NIST Antoine)
+        psat_ch_bar = 10.0 ** (3.96988 - 1203.526 / (T_flash - 50.287))
+        psat_bz_bar = 10.0 ** (4.0306 - 1211.033 / (T_flash - 52.36))
+        F_noncond = F_H2_out + F_inert_out
+        F_c6_tot = F_CH_out + F_Bz_out
+        F_tot_flash = F_c6_tot + F_noncond
+        if F_c6_tot > 1e-12 and F_tot_flash > 1e-12:
+            z_ch = F_CH_out / F_tot_flash
+            z_bz = F_Bz_out / F_tot_flash
+            z_nc = F_noncond / F_tot_flash
+            K_ch = psat_ch_bar / P_shell_out_bar
+            K_bz = psat_bz_bar / P_shell_out_bar
+            if K_ch >= 1.0 and K_bz >= 1.0:
+                shell_flash_c6_vapor_slip_pct = 100.0
+            else:
+                def _rr_eq(beta: float) -> float:
+                    return (
+                        z_ch * (K_ch - 1.0) / (1.0 + beta * (K_ch - 1.0))
+                        + z_bz * (K_bz - 1.0) / (1.0 + beta * (K_bz - 1.0))
+                        + z_nc / max(beta, 1e-12)
+                    )
+                lo_beta = max(z_nc + 1e-9, 1e-9)
+                if _rr_eq(1.0) >= 0.0:
+                    beta_sol = 1.0
+                else:
+                    beta_sol = brentq(_rr_eq, lo_beta, 1.0)
+                y_ch_vap = z_ch * K_ch / (1.0 + beta_sol * (K_ch - 1.0))
+                y_bz_vap = z_bz * K_bz / (1.0 + beta_sol * (K_bz - 1.0))
+                c6_vap_mol = beta_sol * F_tot_flash * (y_ch_vap + y_bz_vap)
+                shell_flash_c6_vapor_slip_pct = float(np.clip(100.0 * c6_vap_mol / F_c6_tot, 0.0, 100.0))
+        else:
+            shell_flash_c6_vapor_slip_pct = 0.0
+
     # 4. Downstream Flash Condenser duties (cooling effluents to T_flash = 308.15 K)
+    #    & FEHE Pinch Heat Recovery audit (dT_min = 15 K)
+    dT_min_fehe = 15.0
     F_exo_out = sol.y[0:7, -1]
     T_exo_out = sol.y[7, -1] if is_conventional else sol.y[7+len_endo, -1]
     delta_H_sens_tube = sum(
@@ -301,8 +370,20 @@ def calc_downstream_separation_and_duties(
     delta_H_lat_tube = F_exo_out[3] * 35200.0 + F_exo_out[4] * 40700.0
     Q_flash_tube_MW = float(max(delta_H_sens_tube + delta_H_lat_tube, 0.0) * geom.N_tubes * 1e-6)
 
+    T_hot_pinch_cold = T_ambient + dT_min_fehe
+    Q_hot_tube_avail_MW = float(max(sum(
+        F_exo_out[i] * (calc_enthalpy_species(SPECIES_TUBE[i], T_exo_out) - calc_enthalpy_species(SPECIES_TUBE[i], T_hot_pinch_cold))
+        for i in range(7)
+    ), 0.0) * geom.N_tubes * 1e-6)
+
     if is_conventional:
         Q_flash_shell_MW = 0.0
+        T_cold_target = min(T_exo_0, max(T_exo_out - dT_min_fehe, T_ambient))
+        Q_cold_syngas_cap_MW = float(max(sum(
+            F_exo_0[i] * (calc_enthalpy_species(SPECIES_TUBE[i], T_cold_target) - calc_enthalpy_species(SPECIES_TUBE[i], T_ambient))
+            for i in range(7)
+        ), 0.0) * geom.N_tubes * 1e-6)
+        fehe_recovered_MW = float(min(Q_hot_tube_avail_MW, Q_cold_syngas_cap_MW))
     else:
         out_idx = -1 if mode == "cocurrent" else 0
         F_endo_out = sol.y[7:7+len_endo, out_idx]
@@ -315,6 +396,20 @@ def calc_downstream_separation_and_duties(
         delta_H_lat_shell = F_endo_out[0] * 30100.0 + F_endo_out[1] * 30800.0
         Q_flash_shell_MW = float(max(delta_H_sens_shell + delta_H_lat_shell, 0.0) * geom.N_tubes * 1e-6)
 
+        Q_hot_shell_avail_MW = float(max(sum(
+            F_endo_out[k] * (calc_enthalpy_species(species_shell[k], T_endo_out) - calc_enthalpy_species(species_shell[k], T_hot_pinch_cold))
+            for k in range(len_endo)
+        ), 0.0) * geom.N_tubes * 1e-6)
+        T_hot_max = max(T_exo_out, T_endo_out)
+        T_cold_target = min(T_exo_0, max(T_hot_max - dT_min_fehe, T_ambient))
+        Q_cold_syngas_cap_MW = float(max(sum(
+            F_exo_0[i] * (calc_enthalpy_species(SPECIES_TUBE[i], T_cold_target) - calc_enthalpy_species(SPECIES_TUBE[i], T_ambient))
+            for i in range(7)
+        ), 0.0) * geom.N_tubes * 1e-6)
+        # Tube + shell sensible effluent can offset syngas preheat; 1.23 bar shell condensation (~351 K dew pt)
+        # cannot drive 2.99 bar CH vaporization (~390 K) or extractive reboiler
+        fehe_recovered_MW = float(min(Q_hot_tube_avail_MW + Q_hot_shell_avail_MW, Q_cold_syngas_cap_MW))
+
     Q_flash_condenser_MW = float(Q_flash_tube_MW + Q_flash_shell_MW)
 
     return {
@@ -323,8 +418,12 @@ def calc_downstream_separation_and_duties(
         "cyclohexane_vaporization_and_preheat_duty_MW": cyclohexane_vaporization_and_preheat_duty_MW,
         "total_feed_preheat_duty_MW": total_feed_preheat_duty_MW,
         "Q_reboiler_sep_MW": Q_reboiler_sep_MW,
+        "extractive_distillation_range_MW": extractive_distillation_range_MW,
         "W_psa_H2_MW": W_psa_H2_MW,
         "psa_compression_power_MW": W_psa_H2_MW,
+        "psa_3stage_adiabatic_full_cofeed_MW": psa_3stage_adiabatic_full_cofeed_MW,
+        "shell_flash_c6_vapor_slip_pct": shell_flash_c6_vapor_slip_pct,
+        "fehe_recovered_MW": fehe_recovered_MW,
         "Q_flash_condenser_MW": Q_flash_condenser_MW,
         "Q_flash_condenser_shell_MW": Q_flash_shell_MW,
         "Q_flash_condenser_tube_MW": Q_flash_tube_MW,

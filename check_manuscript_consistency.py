@@ -105,7 +105,7 @@ def check_consistency(
     required_concepts = [
         ("Wassiljewa variable fluid thermal conductivity", "wassiljewa"),
         ("Le Chatelier equilibrium conversion bound", "le chatelier"),
-        ("Van Heerden thermal capacity ratio C = 0.361", "0.361"),
+        ("Van Heerden thermal capacity ratio C = 0.340", "0.340"),
         ("Unified dynamic Bauer-Schluender k_er", "bauer"),
         ("Optimal Temperature Profile (OTP) ceiling", "optimal temperature profile"),
         ("Real-gas Peng-Robinson EOS audit", "peng"),
@@ -217,6 +217,20 @@ def check_consistency(
         ("EOS audit delta pp", eos_diff_str),
     ]
 
+    # Dual PR-EOS (CMR K_phi+Z and TCR Knee) & Battery-limit FEHE/VLE/PSA checks
+    eos_cmr_kphi = eos_cmp.get("cmr_optimized", {}).get("pr_eos_kphi_z_only", {})
+    if "yield_net_COx" in eos_cmr_kphi:
+        checks.append(("EOS CMR K_phi+Z net yield", f"{float(eos_cmr_kphi['yield_net_COx']):.2f}%"))
+    eos_tcr_full = eos_cmp.get("tcr_knee", {}).get("pr_eos_full_fugacity", {})
+    if "yield_net_COx" in eos_tcr_full:
+        checks.append(("EOS TCR Knee full-fugacity net yield", f"{float(eos_tcr_full['yield_net_COx']):.2f}%"))
+    ble = res.get("battery_limit_energy", {})
+    if "fehe_recovered_cmr_MW" in ble:
+        checks.append(("FEHE recovered CMR", f"{float(ble['fehe_recovered_cmr_MW']):.2f}"))
+        checks.append(("FEHE recovered TCR", f"{float(ble['fehe_recovered_tcr_MW']):.2f}"))
+        checks.append(("Shell flash C6 vapor slip", f"{float(ble['shell_flash_c6_vapor_slip_pct']):.2f}%"))
+        checks.append(("PSA 3-stage adiabatic full co-feed", f"{float(ble['psa_3stage_adiabatic_full_cofeed_MW']):.2f}"))
+
     for label, pattern in checks:
         if not _pattern_present(text, pattern):
             errors.append(f"Missing expected Path A value for {label}: '{pattern}' not found in manuscript.")
@@ -258,9 +272,9 @@ def check_consistency(
         if pt_min_str not in text or pt_max_str not in text:
             errors.append(f"Missing knee shell Pt inventory range: '{pt_min_str}'–'{pt_max_str}' not found in manuscript.")
     if "picard_iterations" in counter:
-        it_str = str(int(counter["picard_iterations"]))
-        if it_str not in text:
-            errors.append(f"Missing countercurrent_baseline picard_iterations: '{it_str}' not found in manuscript.")
+        it_n = int(counter["picard_iterations"])
+        if f"${it_n}$ iterations" not in text and f"{it_n} iterations" not in text:
+            errors.append(f"Missing countercurrent_baseline picard_iterations: '${it_n}$ iterations' not found in manuscript.")
 
     # 6. Check simulation_summary.md synchronization
     if os.path.exists(summary_path):

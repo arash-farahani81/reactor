@@ -384,6 +384,7 @@ def test_t11_local_wall_heat_flux_equality(cfg, geom):
     m_co = evaluate_run_metrics(res_co, geom, mode="cocurrent")
     assert np.isfinite(m_co["Q_wall_total_MW"]), "Q_wall_total_MW must be finite"
     assert m_co["Q_wall_total_MW"] > 0.0, "Q_wall_total_MW must be positive (tube hotter than shell)"
+    assert np.max(np.abs(res_co.Q_wall_tube_arr + res_co.Q_wall_shell_arr)) <= 1e-10, "Local wall heat flux conservation violated"
 
 
 def test_t13_van_t_hoff_exact_derivative():
@@ -539,4 +540,45 @@ def test_t15_graaf_stoichiometry(cfg, geom):
     elem_err = check_element_balances(F_in, F_out, ELEM_TUBE)
     for elem in ("C", "H", "O"):
         assert elem_err[elem] < 1e-12, f"Graaf-mode CMR {elem} balance error {elem_err[elem]:.3e} >= 1e-12"
+
+
+def test_t16_remediation_physics_and_transport_gates(cfg, geom):
+    """
+    T16: Verifies all P0/P1 physics, thermo, transport, EOS, and ASME SA-213 T22 remediations:
+    - NIST S_298 DELTA_S_R_298['ch'] == 362.96 J/(mol*K) and Kp_ch(500 K) == 5.281e-3 bar^3
+    - Dynamic Bauer-Schluender Pe_hr == 11.9432 (tube) and Dixon Biot radial factor
+    - Authentic Eisfeld-Schnitzlein K1 = 154 * A_w^2
+    - ASME SA-213 T22 S_allow = 123.0 MPa
+    - Full PR-EOS fugacity (f_i = phi_i * p_i) differs cleanly from K_phi+Z-only
+    """
+    from tcr.thermo import DELTA_S_R_298, calc_kp, set_use_real_gas_eos, get_use_real_gas_eos
+    from tcr.transport import calc_pe_hr_bauer_schlunder, calc_hw_tube
+    from tcr.metrics import calc_mechanical_hoop_stress
+
+    assert abs(DELTA_S_R_298["ch"] - 362.96) < 1e-6
+    assert abs(calc_kp("ch", 500.0) - 5.28108e-3) < 1e-6
+
+    pe_tube = calc_pe_hr_bauer_schlunder(cfg.cat_tube.dp, geom.D_in)
+    assert abs(pe_tube - 11.94324875) < 1e-5
+    hw_det = calc_hw_tube(
+        503.15, 76.98e5, cfg.feed_tube.y0 * 0.64, SPECIES_TUBE,
+        geom, cfg.cat_tube, cfg.transport, return_details=True
+    )
+    assert abs(hw_det["Pe_hr"] - pe_tube) < 1e-6
+    expected_dixon = 6.0 * (hw_det["Bi"] + 4.0) / (hw_det["Bi"] + 3.0)
+    assert abs(hw_det["dixon_factor"] - expected_dixon) < 1e-9
+
+    hoop = calc_mechanical_hoop_stress(geom, 76.98e5, 1.01325e5)
+    assert abs(hoop["S_allow_MPa"] - 123.0) < 1e-6
+    assert "SA-213 T22" in hoop["material"]
+
+    orig_eos = get_use_real_gas_eos()
+    try:
+        set_use_real_gas_eos(True)
+        r_kphi = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=False)
+        r_full = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=True)
+        assert r_full[0] != r_kphi[0]
+    finally:
+        set_use_real_gas_eos(orig_eos)
+
 

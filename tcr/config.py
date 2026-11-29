@@ -98,8 +98,8 @@ class AppConfig:
     solver: SolverConfig
     optimization: OptimizationConfig
     raw_yaml: Dict[str, Any]
-    use_real_gas_eos: bool = True
-    use_dynamic_thiele: bool = True
+    use_real_gas_eos: bool = False
+    use_dynamic_thiele: bool = False
 
 def load_config(config_path: str = "config.yaml") -> AppConfig:
     """Loads configuration from YAML file into typed dataclasses."""
@@ -191,9 +191,9 @@ def load_config(config_path: str = "config.yaml") -> AppConfig:
         picard_tol_P=float(sol_data.get("picard_tol_P", 1.0))
     )
 
-    use_real_gas_eos = bool(data.get("use_real_gas_eos", True))
+    use_real_gas_eos = bool(data.get("use_real_gas_eos", False))
     set_use_real_gas_eos(use_real_gas_eos)
-    use_dynamic_thiele = bool(data.get("use_dynamic_thiele", True))
+    use_dynamic_thiele = bool(data.get("use_dynamic_thiele", False))
 
     opt_data = data["optimization"]
     optimization = OptimizationConfig(

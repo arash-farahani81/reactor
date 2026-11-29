@@ -40,7 +40,7 @@ def optimize_cmr(cfg: AppConfig) -> dict:
     )
 
     t_max_limit = float(cfg.optimization.T_max_limit)
-    F_exo_fixed = 0.640  # Strictly locked at 0.640 mol/s
+    F_exo_fixed = float(cfg.feed_tube.F_total0)  # Locked at design feed rate (0.640 mol/s)
 
     def obj_func(x):
         T_exo_0 = float(x[0])
@@ -50,24 +50,24 @@ def optimize_cmr(cfg: AppConfig) -> dict:
                 geom, cfg.cat_tube, cfg.transport, sol_cfg,
                 cfg.feed_tube.y0, T_exo_0, cfg.feed_tube.P0, F_exo_fixed,
                 T_coolant=T_cool, kinetics_mode="production_vbf",
-                use_dynamic_thiele=False
+                use_dynamic_thiele=cfg.use_dynamic_thiele
             )
             res = evaluate_run_metrics(
                 sol, geom, mode="conventional", is_conventional=True,
                 cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
             )
-            # Penalty if T_centerline_max > 535 K (computed with unified dynamic k_er)
+            # Penalty if T_centerline_max > 535 K (identical ceiling constraint to TCR g1; 0.02 K buffer for coarse->fine grid)
             T_peak = res.get('T_centerline_max', res['T_max_exo'])
-            penalty = max(0.0, T_peak - t_max_limit) * 10.0
+            penalty = max(0.0, T_peak - (t_max_limit - 0.02)) * 200.0
             return -res['yield_net_COx'] + penalty
         except Exception:
             return 1e4
 
-    # Initial guess and bounds
+    # Initial guess and equal-ceiling bounds [(490, 535), (490, 535)]
     x0 = [503.15, 503.15]
-    bounds = [(490.0, 530.0), (490.0, 520.0)]
+    bounds = [(490.0, 535.0), (490.0, 535.0)]
 
-    res_opt = scipy_minimize(obj_func, x0, bounds=bounds, method='Nelder-Mead', options={'maxiter': 60})
+    res_opt = scipy_minimize(obj_func, x0, bounds=bounds, method='Nelder-Mead', options={'maxiter': 100})
 
     # High-resolution simulation at optimal point
     best_T_exo_0 = float(res_opt.x[0])
@@ -76,7 +76,7 @@ def optimize_cmr(cfg: AppConfig) -> dict:
         geom, cfg.cat_tube, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, best_T_exo_0, cfg.feed_tube.P0, F_exo_fixed,
         T_coolant=best_T_cool, kinetics_mode="production_vbf",
-        use_dynamic_thiele=False
+        use_dynamic_thiele=cfg.use_dynamic_thiele
     )
     metrics_opt = evaluate_run_metrics(
         sol_opt, geom, mode="conventional", is_conventional=True,
@@ -109,7 +109,7 @@ class TCROptimizationProblem(ElementwiseProblem):
         self.sol_fast = sol_fast
         self.mode = mode.lower()
         self.has_inert_var = has_inert_var
-        self.F_exo_fixed = 0.640  # Strictly locked at 0.640 mol/s per tube
+        self.F_exo_fixed = float(cfg.feed_tube.F_total0)  # Locked at design feed rate (0.640 mol/s)
         n_var = 5 if has_inert_var else 4
         super().__init__(
             n_var=n_var, n_obj=3, n_ieq_constr=2,
@@ -136,7 +136,7 @@ class TCROptimizationProblem(ElementwiseProblem):
                     self.geom, self.cfg.cat_tube, self.cfg.cat_shell, self.cfg.transport, self.sol_fast,
                     self.cfg.feed_tube.y0, T_exo, self.cfg.feed_tube.P0, self.F_exo_fixed,
                     y_shell, T_endo, P_endo, F_endo,
-                    kinetics_mode="production_vbf", use_dynamic_thiele=False
+                    kinetics_mode="production_vbf", use_dynamic_thiele=self.cfg.use_dynamic_thiele
                 )
                 if not sol.success:
                     out["F"] = [1e4, 1e4, 1e4]
@@ -152,8 +152,12 @@ class TCROptimizationProblem(ElementwiseProblem):
                     self.geom, self.cfg.cat_tube, self.cfg.cat_shell, self.cfg.transport, self.sol_fast,
                     self.cfg.feed_tube.y0, T_exo, self.cfg.feed_tube.P0, self.F_exo_fixed,
                     y_shell, T_endo, P_endo, F_endo,
-                    kinetics_mode="production_vbf", use_dynamic_thiele=False
+                    kinetics_mode="production_vbf", use_dynamic_thiele=self.cfg.use_dynamic_thiele
                 )
+                if not info.get("converged", False):
+                    out["F"] = [1e4, 1e4, 1e4]
+                    out["G"] = [1e4, 1e4]
+                    return
                 res = evaluate_run_metrics(
                     sol, self.geom, mode="countercurrent",
                     cat_tube=self.cfg.cat_tube, trans=self.cfg.transport,
@@ -220,7 +224,7 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
     dist_ideal = np.sqrt((1.0 - norm_y) ** 2 + (1.0 - norm_b) ** 2 + 0.10 * (norm_T ** 2))
     candidate_order = np.argsort(dist_ideal)
 
-    F_exo_fixed = 0.640  # Strictly locked at 0.640 mol/s
+    F_exo_fixed = float(cfg.feed_tube.F_total0)  # Locked at design feed rate (0.640 mol/s)
     p_knee_min = float(cfg.optimization.P_shell_out_knee)  # 1.15 bar
     t_limit = float(cfg.optimization.T_max_limit)        # 535.0 K
 
@@ -247,7 +251,7 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
                 geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
                 cfg.feed_tube.y0, T_exo_cand, cfg.feed_tube.P0, F_exo_fixed,
                 y_shell, T_endo_cand, P_endo_cand, F_endo_cand,
-                kinetics_mode="production_vbf", use_dynamic_thiele=False
+                kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
             )
             if not sol_cand.success:
                 continue
@@ -260,8 +264,10 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
                 geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
                 cfg.feed_tube.y0, T_exo_cand, cfg.feed_tube.P0, F_exo_fixed,
                 y_shell, T_endo_cand, P_endo_cand, F_endo_cand,
-                kinetics_mode="production_vbf", use_dynamic_thiele=False
+                kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
             )
+            if not info.get("converged", False):
+                continue
             cand_res = evaluate_run_metrics(
                 sol_cand, geom, mode="countercurrent",
                 cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
@@ -287,13 +293,17 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
             T_endo_cand = float(cand_x[1])
             F_endo_cand = float(cand_x[2])
             P_endo_cand = float(cand_x[3])
-            y_shell = cfg.feed_shell.y0
+            if has_inert_var and len(cand_x) > 4:
+                y_inert = float(cand_x[4])
+                y_shell = np.array([max(0.95 - y_inert, 0.01), 0.0, 0.05, y_inert], dtype=float)
+            else:
+                y_shell = cfg.feed_shell.y0
             if mode == "cocurrent":
                 sol_cand = solve_cocurrent(
                     geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
                     cfg.feed_tube.y0, T_exo_cand, cfg.feed_tube.P0, F_exo_fixed,
                     y_shell, T_endo_cand, P_endo_cand, F_endo_cand,
-                    kinetics_mode="production_vbf", use_dynamic_thiele=False
+                    kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
                 )
                 if not sol_cand.success:
                     continue
@@ -306,8 +316,10 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
                     geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
                     cfg.feed_tube.y0, T_exo_cand, cfg.feed_tube.P0, F_exo_fixed,
                     y_shell, T_endo_cand, P_endo_cand, F_endo_cand,
-                    kinetics_mode="production_vbf", use_dynamic_thiele=False
+                    kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
                 )
+                if not info.get("converged", False):
+                    continue
                 cand_res = evaluate_run_metrics(
                     sol_cand, geom, mode="countercurrent",
                     cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
@@ -325,12 +337,17 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
     if sol_knee is None:
         chosen_idx = int(candidate_order[0])
         knee_x = X_valid[chosen_idx]
+        if has_inert_var and len(knee_x) > 4:
+            y_inert = float(knee_x[4])
+            y_shell_fb = np.array([max(0.95 - y_inert, 0.01), 0.0, 0.05, y_inert], dtype=float)
+        else:
+            y_shell_fb = cfg.feed_shell.y0
         if mode == "cocurrent":
             sol_knee = solve_cocurrent(
                 geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
                 cfg.feed_tube.y0, float(knee_x[0]), cfg.feed_tube.P0, F_exo_fixed,
-                cfg.feed_shell.y0, float(knee_x[1]), float(knee_x[3]), float(knee_x[2]),
-                kinetics_mode="production_vbf", use_dynamic_thiele=False
+                y_shell_fb, float(knee_x[1]), float(knee_x[3]), float(knee_x[2]),
+                kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
             )
             res_knee = evaluate_run_metrics(
                 sol_knee, geom, mode="cocurrent",
@@ -340,8 +357,8 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
             sol_knee, info = solve_countercurrent(
                 geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
                 cfg.feed_tube.y0, float(knee_x[0]), cfg.feed_tube.P0, F_exo_fixed,
-                cfg.feed_shell.y0, float(knee_x[1]), float(knee_x[3]), float(knee_x[2]),
-                kinetics_mode="production_vbf", use_dynamic_thiele=False
+                y_shell_fb, float(knee_x[1]), float(knee_x[3]), float(knee_x[2]),
+                kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
             )
             res_knee = evaluate_run_metrics(
                 sol_knee, geom, mode="countercurrent",
@@ -469,8 +486,8 @@ def run_nsga2_tcr(cfg: AppConfig, mode: str = "cocurrent",
         n_gen = cfg.optimization.n_gen
     else:  # countercurrent
         sol_fast = SolverConfig(
-            z_points=40, rtol=1e-4, atol=1e-6,
-            picard_max_iter=12, picard_tol_T=1e-2, picard_tol_F=1e-4, picard_alpha=0.65
+            z_points=80, rtol=1e-4, atol=1e-6,
+            picard_max_iter=40, picard_tol_T=1e-2, picard_tol_F=1e-4, picard_alpha=0.55
         )
         pop_size = getattr(cfg.optimization, 'pop_size_counter', 16)
         n_gen = getattr(cfg.optimization, 'n_gen_counter', 10)

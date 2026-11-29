@@ -51,7 +51,7 @@ def main():
         geom, cfg.cat_tube, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf",
-        use_dynamic_thiele=False
+        use_dynamic_thiele=cfg.use_dynamic_thiele
     )
     res_cmr_base = evaluate_run_metrics(
         sol_cmr_base, geom, mode="conventional", is_conventional=True,
@@ -80,7 +80,7 @@ def main():
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=False
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
     )
     res_co_base = evaluate_run_metrics(
         sol_co_base, geom, mode="cocurrent",
@@ -99,7 +99,7 @@ def main():
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=False
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
     )
     res_ct_base = evaluate_run_metrics(
         sol_ct_base, geom, mode="countercurrent",
@@ -127,18 +127,19 @@ def main():
     # ──────────────────────────────────────────────────────────────────────────
     # Step 6: Benchmark & Sensitivity Analysis
     # ──────────────────────────────────────────────────────────────────────────
-    print("\n[6/7] Running Khademi et al. (2009) Benchmark, OTP Ceiling & PR-EOS Audit...")
+    print("\n[6/7] Running Khademi et al. (2009) Benchmark, OTP Ceiling & Dual PR-EOS Audit...")
     bench_data = run_khademi_benchmark(cfg, run_otp=False)
     otp_audit = run_otp_and_eos_audit(
         cfg,
         T0_eos=float(res_cmr_opt["T_exo_0"]),
         T_cool_eos=float(res_cmr_opt["T_coolant"]),
+        tcr_knee_vars=knee_vars,
     )
     bench_data["otp_and_eos_audit"] = otp_audit
     print(f"  ✓ Khademi Benchmark: Published Yield={bench_data['khademi_published']['tcr_yield_pct']:.2f}%, "
           f"Simulated Thermo Yield={bench_data['simulation_tcr_thermo']['yield_pct']:.2f}% | "
-          f"PR-EOS CMR Shift={otp_audit['eos_comparison']['diff_pct_points']:+.2f} pp at "
-          f"(T0={otp_audit['eos_comparison']['T0_K']:.2f} K, T_cool={otp_audit['eos_comparison']['T_cool_K']:.2f} K)")
+          f"PR-EOS Full-Fugacity Shift: CMR={otp_audit['eos_comparison']['diff_pct_points']:+.2f} pp, "
+          f"TCR_knee={otp_audit['eos_comparison']['tcr_knee']['pr_eos_full_fugacity']['diff_vs_ideal_pp']:+.2f} pp")
 
     # Parametric sweeps
     sens_results = {
@@ -165,7 +166,7 @@ def main():
             geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
             cfg.feed_tube.y0, t_val, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
             cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=False
+            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
         )
         res_tmp = evaluate_run_metrics(
             sol_tmp, geom, mode="cocurrent",
@@ -180,7 +181,7 @@ def main():
             geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
             cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
             cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, f_val,
-            kinetics_mode="production_vbf", use_dynamic_thiele=False
+            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
         )
         res_tmp = evaluate_run_metrics(
             sol_tmp, geom, mode="cocurrent",
@@ -220,7 +221,7 @@ def main():
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         y_shell_pure, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=False
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
     )
     res_pure = evaluate_run_metrics(
         sol_pure, geom, mode="cocurrent",
@@ -255,7 +256,7 @@ def main():
             geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
             cfg.feed_tube.y0, knee_T_exo_0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
             cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=False, ho_factor=hf
+            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele, ho_factor=hf
         )
         res_ho = evaluate_run_metrics(
             sol_ho, geom, mode="cocurrent",
@@ -272,19 +273,55 @@ def main():
             'U_mean': float(np.mean(sol_ho.U_arr)),
         })
 
+    # Sweep 6: Annular wall-channeling voidage sensitivity (eps_shell = 0.45 vs 0.40) for bed_lifting_ratio
+    cat_shell_wc = CatalystBedConfig(
+        dp=cfg.cat_shell.dp,
+        rho_b=cfg.cat_shell.rho_b,
+        eps=0.45,
+        eta=cfg.cat_shell.eta,
+    )
+    sol_wc = solve_cocurrent(
+        geom, cfg.cat_tube, cat_shell_wc, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, knee_T_exo_0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+    )
+    res_wc = evaluate_run_metrics(
+        sol_wc, geom, mode="cocurrent",
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cat_shell_wc.rho_b
+    )
+    rho_b_fixed_particle = float(cfg.cat_shell.rho_b * (1.0 - 0.45) / max(1.0 - cfg.cat_shell.eps, 1e-6))
+    bed_weight_fixed_particle_bar = float(rho_b_fixed_particle * 9.80665 * geom.L / 1e5)
+    bed_lifting_wall_channeling = {
+        "eps_bulk": float(cfg.cat_shell.eps),
+        "dP_shell_eps_040_bar": float(knee_results['dP_shell']),
+        "bed_lifting_ratio_eps_040": float(knee_results['bed_lifting_ratio']),
+        "eps_wall_channeled": 0.45,
+        "dP_shell_eps_045_bar": float(res_wc['dP_shell']),
+        "bed_lifting_ratio_eps_045_fixed_rho_b": float(res_wc['bed_lifting_ratio']),
+        "bed_lifting_ratio_eps_045_fixed_rho_p": float(res_wc['dP_shell'] / max(bed_weight_fixed_particle_bar, 1e-12)),
+        "requires_hold_down_grid_eps_045": bool(res_wc['bed_lifting_ratio'] >= 0.85),
+        "note": (
+            "Near-wall packing disruption in the 3.73 dp triangular-pitch annular gap elevates "
+            "effective voidage from 0.40 to ~0.45, reducing Ergun shell dP and bed-lifting ratio "
+            "and confirming that eps=0.40 gives a conservative upper bound on bed fluidization risk."
+        ),
+    }
+
     # Export structured eta_sweep & ho_sensitivity list-of-dicts schema in JSON and plotting
     sens_results_export = dict(sens_results)
     sens_results_export['eta_sweep'] = eta_sweep_records
     sens_results_export['eta_sweep_series'] = sens_results['eta_sweep']
     sens_results_export['ho_sensitivity'] = ho_sensitivity_records
+    sens_results_export['bed_lifting_wall_channeling'] = bed_lifting_wall_channeling
 
     # ──────────────────────────────────────────────────────────────────────────
     # Step 7: Master Metrics Assembly, Plotting (600 DPI PNG + Vector PDF) & SSOT Export
     # ──────────────────────────────────────────────────────────────────────────
     print("\n[7/7] Generating All 5 Q1 Figures (600 DPI PNG + Vector PDF) & Serializing SSOT Deliverables...")
 
-    # Process thermal duties
-    process_duties = calc_process_thermal_duties(cfg, geom, knee_results)
+    # Process thermal duties (baseline TCR, NOT knee_results)
+    process_duties = calc_process_thermal_duties(cfg, geom, res_co_base)
 
     # Canonical battery-limit energy accounting (First-Law energy qualities strictly separated:
     # Heating duties in MW_th; cooling-water Q_flash_condenser_MW in MW_cw; PSA shaft work in MW_e.
@@ -292,11 +329,15 @@ def main():
     cmr_opt_syngas_MW = float(res_cmr_opt['syngas_preheat_duty_MW'])
     cmr_opt_steam_MW = float(res_cmr_opt['cmr_steam_credit_MW'])
     cmr_opt_net_heating_MW = float(cmr_opt_syngas_MW - cmr_opt_steam_MW)
+    fehe_recovered_cmr_MW = float(res_cmr_opt['fehe_recovered_MW'])
+    cmr_pinched_net_heating_MW = float((cmr_opt_syngas_MW - fehe_recovered_cmr_MW) - cmr_opt_steam_MW)
 
     tcr_knee_syngas_MW = float(knee_results['syngas_preheat_duty_MW'])
     tcr_knee_ch_preheat_MW = float(knee_results['cyclohexane_vaporization_and_preheat_duty_MW'])
     tcr_knee_reboiler_MW = float(knee_results['Q_reboiler_sep_MW'])
     tcr_knee_net_heating_MW = float(tcr_knee_syngas_MW + tcr_knee_ch_preheat_MW + tcr_knee_reboiler_MW)
+    fehe_recovered_tcr_MW = float(knee_results['fehe_recovered_MW'])
+    tcr_pinched_net_heating_MW = float((tcr_knee_syngas_MW - fehe_recovered_tcr_MW) + tcr_knee_ch_preheat_MW + tcr_knee_reboiler_MW)
 
     battery_limit_energy = {
         "cmr_optimized": {
@@ -304,17 +345,32 @@ def main():
             "cmr_steam_credit_MW": cmr_opt_steam_MW,
             "Q_flash_condenser_MW": float(res_cmr_opt['Q_flash_condenser_MW']),
             "net_external_thermal_duty_MW": cmr_opt_net_heating_MW,
+            "fehe_recovered_cmr_MW": fehe_recovered_cmr_MW,
+            "cmr_pinched_net_heating_MW": cmr_pinched_net_heating_MW,
         },
         "tcr_nsga2_optimum": {
             "syngas_preheat_duty_MW": tcr_knee_syngas_MW,
             "ch_vaporization_preheat_duty_MW": tcr_knee_ch_preheat_MW,
             "Q_wall_coupled_MW": float(knee_results['Q_wall_total_MW']),
             "extractive_distillation_duty_MW": tcr_knee_reboiler_MW,
+            "extractive_distillation_range_MW": list(knee_results['extractive_distillation_range_MW']),
             "psa_compression_power_MW": float(knee_results['W_psa_H2_MW']),
+            "psa_3stage_adiabatic_full_cofeed_MW": float(knee_results['psa_3stage_adiabatic_full_cofeed_MW']),
+            "shell_flash_c6_vapor_slip_pct": float(knee_results['shell_flash_c6_vapor_slip_pct']),
             "Q_flash_condenser_MW": float(knee_results['Q_flash_condenser_MW']),
             "net_external_thermal_duty_MW": tcr_knee_net_heating_MW,
+            "fehe_recovered_tcr_MW": fehe_recovered_tcr_MW,
+            "tcr_pinched_net_heating_MW": tcr_pinched_net_heating_MW,
         },
+        "fehe_recovered_cmr_MW": fehe_recovered_cmr_MW,
+        "cmr_pinched_net_heating_MW": cmr_pinched_net_heating_MW,
+        "fehe_recovered_tcr_MW": fehe_recovered_tcr_MW,
+        "tcr_pinched_net_heating_MW": tcr_pinched_net_heating_MW,
+        "shell_flash_c6_vapor_slip_pct": float(knee_results['shell_flash_c6_vapor_slip_pct']),
+        "psa_3stage_adiabatic_full_cofeed_MW": float(knee_results['psa_3stage_adiabatic_full_cofeed_MW']),
+        "extractive_distillation_range_MW": list(knee_results['extractive_distillation_range_MW']),
         "delta_tcr_minus_cmr_net_thermal_MW": float(tcr_knee_net_heating_MW - cmr_opt_net_heating_MW),
+        "delta_tcr_minus_cmr_pinched_net_thermal_MW": float(tcr_pinched_net_heating_MW - cmr_pinched_net_heating_MW),
     }
 
     # Attach verified equal-throughput syngas feed rate and shell exit pressures
@@ -353,13 +409,13 @@ def main():
         geom, cfg.cat_tube, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, float(res_cmr_opt["T_exo_0"]), cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         T_coolant=float(res_cmr_opt["T_coolant"]), kinetics_mode="production_vbf",
-        use_dynamic_thiele=False
+        use_dynamic_thiele=cfg.use_dynamic_thiele
     )
     sol_knee = solve_cocurrent(
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, knee_T_exo_0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=False
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
     )
 
     plot_reactor_results(

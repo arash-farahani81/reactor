@@ -13,6 +13,8 @@ from typing import Any, Dict, Optional
 import numpy as np
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+from matplotlib.patches import Patch
+from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 (registers 3D projection)
 
 # ------------------------------------------------------------------------------
@@ -261,11 +263,11 @@ def plot_reactor_results(
     ax1.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, label="Cu Sintering Limit (535.0 K)", zorder=2)
     t_min, t_max = min(t_plotted), max(t_plotted)
     ax1.set_xlim(0.0, float(geom.L))
-    ax1.set_ylim(t_min - 5.0, max(540.0, t_max + 4.0))
+    ax1.set_ylim(t_min - 18.0, max(540.0, t_max + 4.5))
     ax1.set_xlabel("$z$ (m)")
     ax1.set_ylabel(r"$T_{\mathrm{exo}}$ (K)")
     ax1.set_title(r"(a) Optimal Temperature Profiles $T^*(z)$ vs. Reactors", loc="left", pad=8)
-    ax1.legend(loc="lower left", frameon=True, fontsize=8.5)
+    ax1.legend(loc="lower left", ncol=2, frameon=True, fontsize=7.6)
 
     # ── Panel (b): Thermodynamic Yield Ceiling & PR-EOS Audit Ladder ──
     ax2 = axes[1]
@@ -396,15 +398,22 @@ def plot_multiphysics_profiles(
     ax.plot(f_co["z"], f_co["T_endo"], ":", color=c_co, lw=1.6, label="Co-Curr. Base (Shell)")
     ax.plot(f_ct["z"], f_ct["T_exo"], "--", color=c_ct, lw=2.0, label="Ctr-Curr. Base (Tube)")
     ax.plot(f_ct["z"], f_ct["T_endo"], ":", color=c_ct, lw=1.6, label="Ctr-Curr. Base (Shell)")
+    t_all_a = [
+        f_cv_ref["T_exo"], f_co["T_exo"], f_co["T_endo"], f_ct["T_exo"], f_ct["T_endo"], np.array([535.0])
+    ]
     if f_knee is not None:
         ax.plot(f_knee["z"], f_knee["T_exo"], "-", color=c_knee, lw=2.3, label="TCR Knee (Tube)")
         ax.plot(f_knee["z"], f_knee["T_endo"], "--", color=c_knee, lw=1.8, label="TCR Knee (Shell)")
+        t_all_a.extend([f_knee["T_exo"], f_knee["T_endo"]])
     ax.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.3, label="Cu Limit (535.0 K)")
+    t_min_a = min(float(np.min(arr)) for arr in t_all_a)
+    t_max_a = max(float(np.max(arr)) for arr in t_all_a)
     ax.set_xlim(0.0, float(geom.L))
+    ax.set_ylim(t_min_a - 24.0, t_max_a + 5.0)
     ax.set_xlabel("$z$ (m)")
     ax.set_ylabel("Temperature (K)")
     ax.set_title("(a) Tube & Shell Temperature Profiles", loc="left", pad=8)
-    ax.legend(loc="best", fontsize=7.6, ncol=2)
+    ax.legend(loc="lower center", fontsize=7.4, ncol=2)
 
     # ── (b) Tube Net COx Methanol Yield (%) along z ──
     ax = axes[0, 1]
@@ -681,24 +690,59 @@ def plot_comparison_coupled_vs_conventional(
     if names_b:
         x_b = np.arange(len(names_b))
         w = 0.36
-        b_bulk = ax2.bar(x_b - w / 2.0, t_bulk_list, width=w, color=PALETTE["blue"], edgecolor="#222222", lw=0.8, label=r"Peak Bulk $T_{\mathrm{max,exo}}$", zorder=3)
-        b_cl = ax2.bar(x_b + w / 2.0, t_cl_list, width=w, color=PALETTE["amber"], edgecolor="#222222", lw=0.8, label=r"Peak Centerline $T_{\mathrm{cl,max}}$", zorder=3)
-        ax2.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, label="Cu Sintering Limit (535.0 K)", zorder=4)
+        bulk_colors = [PALETTE["crimson"] if v > 535.05 else PALETTE["blue"] for v in t_bulk_list]
+        cl_colors = [PALETTE["crimson"] if v > 535.05 else PALETTE["amber"] for v in t_cl_list]
+        b_bulk = ax2.bar(x_b - w / 2.0, t_bulk_list, width=w, color=bulk_colors, edgecolor="#222222", lw=0.8, zorder=3)
+        b_cl = ax2.bar(x_b + w / 2.0, t_cl_list, width=w, color=cl_colors, edgecolor="#222222", lw=0.8, zorder=3)
+        ax2.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, zorder=1)
 
         y_low_b = max(480.0, min(t_bulk_list) - 12.0)
-        y_high_b = max(max(t_cl_list), 535.0) + 12.0
+        y_high_b = max(max(t_cl_list), 535.0) + 18.0
         ax2.set_ylim(y_low_b, y_high_b)
         ax2.set_xticks(x_b)
         ax2.set_xticklabels(names_b, fontsize=8.8)
         ax2.set_ylabel("Peak Tube Temperature (K)")
         ax2.set_title("(b) Bulk vs. Centerline Peak Temperature", loc="left", pad=8)
-        ax2.legend(loc="upper left", fontsize=7.9)
+        legend_handles_b = [
+            Patch(facecolor=PALETTE["blue"], edgecolor="#222222", label=r"Peak Bulk $T_{\mathrm{max,exo}}$"),
+            Patch(facecolor=PALETTE["amber"], edgecolor="#222222", label=r"Peak Centerline $T_{\mathrm{cl,max}}$"),
+            Patch(facecolor=PALETTE["crimson"], edgecolor="#222222", label=r"Exceeds $535.0\ \mathrm{K}$"),
+            Line2D([0], [0], color=PALETTE["crimson"], ls="--", lw=1.4, label="Cu Sintering Limit (535.0 K)"),
+        ]
+        ax2.legend(handles=legend_handles_b, loc="upper left", fontsize=7.6)
 
+        label_bbox = dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.90)
         for bar, val in zip(b_bulk, t_bulk_list):
-            ax2.text(bar.get_x() + bar.get_width() / 2.0, val + 0.6, f"{val:.1f}", ha="center", va="bottom", fontsize=7.4, rotation=90, color="#222222")
+            col_txt = PALETTE["crimson"] if val > 535.05 else "#222222"
+            fw_txt = "bold" if val > 535.05 else "normal"
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                val + 0.9,
+                f"{val:.1f}",
+                ha="center",
+                va="bottom",
+                fontsize=7.3,
+                fontweight=fw_txt,
+                rotation=90,
+                color=col_txt,
+                bbox=label_bbox,
+                zorder=6,
+            )
         for bar, val in zip(b_cl, t_cl_list):
-            col_txt = PALETTE["crimson"] if val > 535.0 else "#222222"
-            ax2.text(bar.get_x() + bar.get_width() / 2.0, val + 0.6, f"{val:.1f}", ha="center", va="bottom", fontsize=7.4, fontweight="bold", rotation=90, color=col_txt)
+            col_txt = PALETTE["crimson"] if val > 535.05 else "#222222"
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2.0,
+                val + 0.9,
+                f"{val:.1f}",
+                ha="center",
+                va="bottom",
+                fontsize=7.3,
+                fontweight="bold",
+                rotation=90,
+                color=col_txt,
+                bbox=label_bbox,
+                zorder=6,
+            )
     else:
         ax2.text(0.5, 0.5, "Regime metrics not provided", transform=ax2.transAxes, ha="center", va="center")
         ax2.set_title("(b) Bulk vs. Centerline Peak Temperature", loc="left", pad=8)
@@ -732,11 +776,11 @@ def plot_comparison_coupled_vs_conventional(
         ax3.legend(loc="upper left", fontsize=8.3)
 
         for bar, val in zip(bars_h, h_vals):
-            if 0.78 <= val <= 1.00:
+            if 0.65 <= val <= 1.05:
                 # Place value inside bar below horizontal threshold lines to prevent overlap
                 ax3.text(
                     bar.get_x() + bar.get_width() / 2.0,
-                    min(val * 0.55, 0.70),
+                    min(val * 0.55, 0.62),
                     f"{val:.2f}",
                     ha="center",
                     va="center",
@@ -874,7 +918,7 @@ def plot_pareto_frontier(
         color=PALETTE["vermilion"],
         edgecolors="#111111",
         linewidths=0.9,
-        label=f"NSGA-II Knee ({knee_y:.2f}%, {knee_b:.2f} mol/s)",
+        label=f"NSGA-II Knee ({knee_b:.2f} mol/s, {knee_y:.2f}%)",
         zorder=6,
     )
 
@@ -921,11 +965,13 @@ def plot_pareto_frontier(
         [knee_t],
         marker="*",
         s=240,
-        color=PALETTE["green"],
+        color=PALETTE["vermilion"],
         edgecolors="#111111",
         linewidths=0.8,
+        label=f"NSGA-II Knee ({knee_b:.2f} mol/s, {knee_y:.2f}%)",
         zorder=6,
     )
+    ax2.legend(loc="upper left", fontsize=8.0)
     cbar2 = fig.colorbar(p3d, ax=ax2, fraction=0.042, pad=0.10, shrink=0.82)
     cbar2.set_label(r"$P_{\mathrm{endo},0}$ (bar)")
 
@@ -1043,13 +1089,14 @@ def plot_sensitivity_analysis(
             )
             l_ref.append(line_cmr)
 
-        # Keep Yield series cleanly in lower visual band so right-axis T_max never crosses it
-        y_lo = float(np.min(y_net_ho)) - 0.6
+        # Keep Yield series cleanly in lower-middle visual band and leave clean whitespace at bottom for legend
+        y_lo = float(np.min(y_net_ho)) - 2.4
         y_hi_anchor = max(float(np.max(y_net_ho)), float(cmr_opt_y) if cmr_opt_y is not None else float(np.max(y_net_ho)))
-        ax.set_ylim(y_lo, y_hi_anchor + 2.4)
+        ax.set_ylim(y_lo, y_hi_anchor + 3.4)
 
+        lbl_bbox_5d = dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.88)
         for x_v, y_v in zip(hf_vals, y_net_ho):
-            ax.text(x_v, y_v - 0.12, f"{y_v:.2f}%", ha="center", va="top", fontsize=8.4, fontweight="bold", color=PALETTE["green"])
+            ax.text(x_v, y_v - 0.14, f"{y_v:.2f}%", ha="center", va="top", fontsize=8.4, fontweight="bold", color=PALETTE["green"], bbox=lbl_bbox_5d, zorder=6)
 
         ax_r = ax.twinx()
         _style_twinx(ax_r)
@@ -1057,12 +1104,12 @@ def plot_sensitivity_analysis(
         l_lim = ax_r.axhline(535.0, color=PALETTE["crimson"], ls=":", lw=1.6, label="Cu Sintering Limit (535.0 K)", zorder=3)
 
         # Keep T_max series cleanly in upper visual band
-        t_lo = min(float(np.min(t_max_ho)) - 10.0, 518.0)
-        t_hi = max(float(np.max(t_max_ho)), 535.0) + 2.5
+        t_lo = min(float(np.min(t_max_ho)) - 14.0, 514.0)
+        t_hi = max(float(np.max(t_max_ho)), 535.0) + 3.0
         ax_r.set_ylim(t_lo, t_hi)
 
         for x_v, t_v in zip(hf_vals, t_max_ho):
-            ax_r.text(x_v, t_v + 0.55, f"{t_v:.1f} K", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=PALETTE["vermilion"])
+            ax_r.text(x_v, t_v + 0.55, f"{t_v:.1f} K", ha="center", va="bottom", fontsize=8.4, fontweight="bold", color=PALETTE["vermilion"], bbox=lbl_bbox_5d, zorder=6)
 
         ax.set_xticks(hf_vals)
         ax.set_xticklabels([f"{v:.2f}x" for v in hf_vals])
@@ -1073,7 +1120,7 @@ def plot_sensitivity_analysis(
         ax.set_title(r"(d) Sensitivity to Shell $h_{w,\mathrm{shell}}$ ($\pm 30\%$)", loc="left", pad=8)
 
         combined_lines = l1 + l_ref + l2 + [l_lim]
-        ax.legend(combined_lines, [ln.get_label() for ln in combined_lines], loc="center left", fontsize=8.0)
+        ax.legend(combined_lines, [ln.get_label() for ln in combined_lines], loc="lower left", fontsize=7.8, ncol=2)
     else:
         ax.text(0.5, 0.5, r"$h_{w,\mathrm{shell}}$ sensitivity data not provided", transform=ax.transAxes, ha="center", va="center")
         ax.set_title(r"(d) Sensitivity to Shell $h_{w,\mathrm{shell}}$ ($\pm 30\%$)", loc="left", pad=8)

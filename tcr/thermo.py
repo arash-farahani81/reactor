@@ -128,17 +128,13 @@ DELTA_CP_COEFFS: Dict[str, np.ndarray] = {
     for rxn in STOICHIOMETRY
 }
 
-# Literature anchoring values at T_0 = 500 K:
-# Reaction 1 (MeOH): log10(Keq1) = 3066/500 - 10.592 = -4.460 (Graaf 1988 / VBF 1996)
+# Literature anchoring values at T_0 = 500 K for MeOH/RWGS (Graaf 1988 / VBF 1996);
+# Cyclohexane dehydrogenation uses true NIST S_298 standard molar entropies directly
+# (DELTA_S_R_298['ch'] = 269.31 + 3*130.68 - 298.39 = 362.96 J/(mol*K), Kp_ch(500 K) = 5.281e-3 bar^3).
 _LN_KEQ1_REF_500 = np.log(10.0) * (3066.0 / 500.0 - 10.592)
-# Reaction 2 (RWGS): log10(Keq2) = -2073/500 + 2.029 = -2.117 (Graaf 1988 / VBF 1996)
 _LN_KEQ2_REF_500 = np.log(10.0) * (-2073.0 / 500.0 + 2.029)
-# Reaction 3 (Dehydrogenation): ln(Kp_ch) = -205400 / (R * 500) + 43.30 (Itoh 1987 / Khademi 2009)
-_LN_KP_CH_REF_500 = -205400.0 / (R_GAS * 500.0) + 43.30
 
-# Exact standard reaction entropies Delta S_r,298 anchored to literature reference at 500 K:
-# Delta S_r,298 = Delta S_r(500) - int(298.15 to 500) [Delta Cp(T') / T'] dT'
-# where Delta S_r(500) = R * [ln Kp(500) + Delta H_r(500) / (R * 500)]
+# Exact standard reaction entropies Delta S_r,298:
 def _compute_anchored_dS_298(rxn: str, ln_K_ref: float, T_0: float = 500.0) -> float:
     c = DELTA_CP_COEFFS[rxn]
     Tr = T_REF_ENTHALPY
@@ -160,7 +156,7 @@ def _compute_anchored_dS_298(rxn: str, ln_K_ref: float, T_0: float = 500.0) -> f
 DELTA_S_R_298: Dict[str, float] = {
     'meoh': _compute_anchored_dS_298('meoh', _LN_KEQ1_REF_500),
     'rwgs': _compute_anchored_dS_298('rwgs', _LN_KEQ2_REF_500),
-    'ch':   _compute_anchored_dS_298('ch', _LN_KP_CH_REF_500),
+    'ch':   float(sum(S_298[sp] * coeff for sp, coeff in STOICHIOMETRY['ch'].items())),
     'co':   _compute_anchored_dS_298('meoh', _LN_KEQ1_REF_500) - _compute_anchored_dS_298('rwgs', _LN_KEQ2_REF_500),
 }
 
@@ -709,7 +705,7 @@ def _build_van_t_hoff_params(stoich: Dict[str, float], ln_K_ref: float,
 
 _VTH_PARAMS_MEOH = _build_van_t_hoff_params(STOICHIOMETRY['meoh'], _LN_KEQ1_REF_500)
 _VTH_PARAMS_RWGS = _build_van_t_hoff_params(STOICHIOMETRY['rwgs'], _LN_KEQ2_REF_500)
-_VTH_PARAMS_CH   = _build_van_t_hoff_params(STOICHIOMETRY['ch'], _LN_KP_CH_REF_500)
+_VTH_PARAMS_CH   = _build_van_t_hoff_params(STOICHIOMETRY['ch'], calc_ln_kp('ch', 500.0))
 
 def _eval_van_t_hoff(params: Tuple[float, np.ndarray, float], T: float) -> float:
     """Legacy van 't Hoff evaluator."""
