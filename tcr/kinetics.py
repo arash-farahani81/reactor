@@ -2,7 +2,7 @@
 Rigorous chemical kinetics module for:
 1. Production Mode:
    - Methanol Synthesis & RWGS: Vanden Bussche & Froment (1996) LHHW kinetics over CuO/ZnO/Al2O3.
-   - Cyclohexane Dehydrogenation: Peer-reviewed Itoh (1987, AIChE J. 33, 1576-1578) / Kusakabe et al. (2003) /
+   - Cyclohexane Dehydrogenation: Peer-reviewed Itoh (1987, AIChE J. 33, 1576-1578) /
      Khademi et al. (2009, Eq. 8 & Table 4) rate law in algebraically rationalized, singularity-free form
      with exact Kirchhoff K_p(T) equilibrium from tcr.thermo.
 2. Benchmark Mode:
@@ -264,7 +264,7 @@ def kinetics_ch_production(T_endo: float, P_endo: float, y_endo: np.ndarray,
     Reversible catalytic cyclohexane dehydrogenation over Pt/Al2O3:
         C6H12 <-> C6H6 + 3 H2
 
-    Unified on peer-reviewed Itoh (1987, AIChE J. 33, 1576–1578) / Kusakabe et al. (2003) /
+    Unified on peer-reviewed Itoh (1987, AIChE J. 33, 1576–1578) /
     Khademi et al. (2009, Eq. 8 & Table 4) rate law in algebraically rationalized,
     singularity-free form:
 

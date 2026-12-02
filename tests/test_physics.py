@@ -627,3 +627,50 @@ def test_t18_nist_ch_entropy():
     assert abs(kp_500 - 5.281e-3) / 5.281e-3 < 0.01
 
 
+def test_t19_second_law_radial_sign(cfg, geom):
+    """
+    T19: Enforce Second-Law Fourier sign in radial parabolic temperature profiles.
+    - q_vol > 0 (cooling): T_cl > T_mean
+    - q_vol < 0 (heating): T_cl < T_mean
+    - solve_conventional with T_exo_0 = 503.15 K < T_coolant = 515.0 K:
+      inlet heating has Q_wall_arr[0] < 0 and T_centerline_arr[0] < T_exo[0],
+      while downstream cooling has Q_wall_arr[i] > 0 and T_centerline_arr[i] > T_exo[i].
+    """
+    from tcr.metrics import calc_centerline_temp
+
+    T_mean = 505.0
+    R_in = geom.R_in
+    k_er = 8.5
+
+    T_cl_cool = calc_centerline_temp(T_mean, +2.0e5, R_in, k_er)
+    T_cl_heat = calc_centerline_temp(T_mean, -2.0e5, R_in, k_er)
+    assert T_cl_cool > T_mean, f"Expected T_cl > T_mean under cooling, got {T_cl_cool} <= {T_mean}"
+    assert T_cl_heat < T_mean, f"Expected T_cl < T_mean under heating, got {T_cl_heat} >= {T_mean}"
+    assert abs((T_cl_cool - T_mean) + (T_cl_heat - T_mean)) < 1e-12
+
+    sol = solve_conventional(
+        geom, cfg.cat_tube, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, 503.15, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        T_coolant=515.0, kinetics_mode="production_vbf", use_dynamic_thiele=False
+    )
+    assert sol.success
+    assert sol.Q_wall_arr[0] < 0.0, f"Expected inlet heating Q_wall_arr[0] < 0, got {sol.Q_wall_arr[0]}"
+    assert sol.T_centerline_arr[0] < sol.y[7, 0], (
+        f"Second-Law violation at inlet heating: T_cl={sol.T_centerline_arr[0]:.4f} K >= T_mean={sol.y[7, 0]:.4f} K"
+    )
+
+    cool_idx = np.where(sol.Q_wall_arr > 0.0)[0]
+    assert len(cool_idx) > 0, "Expected exothermic cooling zone where Q_wall_arr > 0"
+    for i in cool_idx:
+        assert sol.T_centerline_arr[i] > sol.y[7, i], (
+            f"Second-Law violation in cooling zone idx={i}: T_cl={sol.T_centerline_arr[i]:.4f} K <= T_mean={sol.y[7, i]:.4f} K"
+        )
+
+    m = evaluate_run_metrics(
+        sol, geom, mode="conventional", is_conventional=True,
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+    )
+    assert "T_radial_max" in m and m["T_radial_max"] >= m["T_centerline_max"]
+
+
+

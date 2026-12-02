@@ -36,8 +36,9 @@ def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.n
     across the parabolic radial temperature profile:
         T(r, z) = T_mean(z) + Delta_T_rad(z) * (1 - 2*(r/R)^2)
     at radial quadrature nodes (r/R)^2 = 0.5 - sqrt(3)/6 and 0.5 + sqrt(3)/6,
-    using dynamic Bauer-Schluender k_er(z) and local radial wall heat flux q_v = |Q_wall| / A_tube
-    (consistent with tcr.metrics._calc_unified_centerline_max).
+    using dynamic Bauer-Schluender k_er(z) and signed local radial wall heat flux
+    q_v = Q_wall / A_tube (Fourier's Law: q_v > 0 cooling -> T_cl > T_wall;
+    q_v < 0 heating -> T_cl < T_wall), consistent with tcr.metrics.
 
     Returns:
         (r_meoh, r_rwgs, dH_meoh, dH_rwgs)
@@ -66,18 +67,18 @@ def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.n
     )
 
     if Q_wall is not None:
-        q_v = abs(float(Q_wall)) / geom.A_tube
+        q_v = float(Q_wall) / geom.A_tube
     else:
         r_m_pre, r_r_pre = kinetics_vbf_production(
             T_exo, P_exo, y_exo, eff_eta, full_fugacity_vbf=full_fugacity_vbf
         )
         q_v = cat_exo.rho_b * ((-dH_m) * r_m_pre + (-dH_r) * r_r_pre)
 
-    delta_T_rad = max(q_v * (geom.R_in ** 2) / (8.0 * max(k_er, 1e-4)), 0.0)
+    delta_T_rad = q_v * (geom.R_in ** 2) / (8.0 * max(k_er, 1e-4))
 
     # 2-point Gauss-Legendre quadrature nodes across parabolic radial profile:
     sqrt3_over_3 = 0.5773502691896257
-    T1 = T_exo + delta_T_rad * sqrt3_over_3
+    T1 = max(T_exo + delta_T_rad * sqrt3_over_3, 273.15)
     T2 = max(T_exo - delta_T_rad * sqrt3_over_3, 273.15)
 
     r_m1, r_r1 = kinetics_vbf_production(
@@ -459,7 +460,7 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
         )
         for i in range(n_pts)
     ])
-    q_vol_arr = np.abs(Q_wall_arr) / geom.A_tube
+    q_vol_arr = Q_wall_arr / geom.A_tube
     T_centerline_arr = sol.y[7, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er_arr)
     sol.q_vol_arr = FluxArray(q_vol_arr, z_grid=sol.t)
     sol.T_centerline_arr = FluxArray(T_centerline_arr, z_grid=sol.t)
@@ -620,7 +621,7 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         )
         for i in range(n_pts)
     ])
-    q_vol_arr = np.abs(Q_wall_arr) / geom.A_tube
+    q_vol_arr = Q_wall_arr / geom.A_tube
     T_centerline_arr = sol.y[7+len_endo, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er_arr)
     sol.q_vol_arr = FluxArray(q_vol_arr, z_grid=sol.t)
     sol.T_centerline_arr = FluxArray(T_centerline_arr, z_grid=sol.t)
@@ -911,7 +912,7 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
         )
         for i in range(z_points)
     ])
-    q_vol_arr = np.abs(Q_wall_arr) / geom.A_tube
+    q_vol_arr = Q_wall_arr / geom.A_tube
     T_centerline_arr = sol_final.y[7+len_endo, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er_arr)
     sol_final.q_vol_arr = FluxArray(q_vol_arr, z_grid=z_grid)
     sol_final.T_centerline_arr = FluxArray(T_centerline_arr, z_grid=z_grid)

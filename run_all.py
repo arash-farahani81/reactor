@@ -121,8 +121,55 @@ def main():
           f"F_endo={knee_vars['F_endo_mol_s']:.4f} mol/s, P_endo={knee_vars.get('P_endo_0_bar', 2.0):.2f} bar, F_exo={knee_vars['F_exo_mol_s']:.4f} mol/s | "
           f"MeOH Yield: {knee_results['yield_khademi_eq28']:.2f}% | Rate: {knee_results['MeOH_rate_net_plant']:.2f} mol/s ({knee_results['daily_meoh_ton']:.2f} t/d) | "
           f"Benzene: {knee_results['Benzene_rate_plant']:.2f} mol/s | H2: {knee_results['H2_rate_plant']:.2f} mol/s | "
-          f"T_max: {knee_results['T_max_exo']:.1f} K (T_cl: {knee_results['T_centerline_max']:.1f} K) | "
+          f"T_max: {knee_results['T_max_exo']:.1f} K (T_cl: {knee_results['T_centerline_max']:.1f} K, T_rad_max: {knee_results['T_radial_max']:.1f} K) | "
           f"Lift Ratio: {knee_results['bed_lifting_ratio']:.2f} (Hold-Down Grid: {knee_results['requires_hold_down_grid']})")
+
+    # Identify and evaluate the maximum-methanol extreme point of the primary NSGA-II Pareto front
+    F_pareto_arr = np.atleast_2d(np.asarray(opt_res['F_pareto'], dtype=float))
+    X_pareto_arr = np.atleast_2d(np.asarray(opt_res['X_pareto'], dtype=float))
+    valid_pareto_mask = (F_pareto_arr[:, 0] < 0.0) & (F_pareto_arr[:, 1] < 0.0) & (F_pareto_arr[:, 2] < 600.0)
+    F_pareto_valid = F_pareto_arr[valid_pareto_mask] if np.any(valid_pareto_mask) else F_pareto_arr
+    X_pareto_valid = X_pareto_arr[valid_pareto_mask] if np.any(valid_pareto_mask) else X_pareto_arr
+    idx_max_meoh = int(np.argmax(-F_pareto_valid[:, 0]))
+    x_max_meoh = X_pareto_valid[idx_max_meoh]
+    if len(x_max_meoh) > 4:
+        y_inert_max = float(x_max_meoh[4])
+        y_shell_max = np.array([max(0.95 - y_inert_max, 0.01), 0.0, 0.05, y_inert_max], dtype=float)
+    else:
+        y_shell_max = cfg.feed_shell.y0
+    sol_max_meoh = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, float(x_max_meoh[0]), cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        y_shell_max, float(x_max_meoh[1]), float(x_max_meoh[3]), float(x_max_meoh[2]),
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+    )
+    res_max_meoh = evaluate_run_metrics(
+        sol_max_meoh, geom, mode="cocurrent",
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+    )
+    nsga2_pareto_max_meoh = {
+        "yield_net_COx": float(res_max_meoh["yield_net_COx"]),
+        "yield_khademi_eq28": float(res_max_meoh["yield_khademi_eq28"]),
+        "X_CO2": float(res_max_meoh["X_CO2"]),
+        "X_CH": float(res_max_meoh["X_CH"]),
+        "Benzene_rate_plant": float(res_max_meoh["Benzene_rate_plant"]),
+        "T_max_exo": float(res_max_meoh["T_max_exo"]),
+        "T_centerline_max": float(res_max_meoh["T_centerline_max"]),
+        "T_radial_max": float(res_max_meoh["T_radial_max"]),
+        "dP_shell": float(res_max_meoh["dP_shell"]),
+        "bed_lifting_ratio": float(res_max_meoh["bed_lifting_ratio"]),
+        "decision_variables": {
+            "T_exo_0_K": float(x_max_meoh[0]),
+            "T_endo_0_K": float(x_max_meoh[1]),
+            "F_endo_total_0_mol_s": float(x_max_meoh[2]),
+            "P_endo_0_bar": float(x_max_meoh[3] / 1e5),
+            "F_exo_total_0_mol_s": float(cfg.feed_tube.F_total0),
+        },
+    }
+    print(f"  ✓ Pareto Max-MeOH Extreme: Net Yield={nsga2_pareto_max_meoh['yield_net_COx']:.2f}% "
+          f"(Eq.28={nsga2_pareto_max_meoh['yield_khademi_eq28']:.2f}%), X_CH={nsga2_pareto_max_meoh['X_CH']:.2f}%, "
+          f"T_max={nsga2_pareto_max_meoh['T_max_exo']:.2f} K, T_cl={nsga2_pareto_max_meoh['T_centerline_max']:.2f} K, "
+          f"T_rad={nsga2_pareto_max_meoh['T_radial_max']:.2f} K")
 
     # ──────────────────────────────────────────────────────────────────────────
     # Step 6: Benchmark & Sensitivity Analysis
@@ -397,6 +444,7 @@ def main():
         "cocurrent_baseline": res_co_base,
         "countercurrent_baseline": res_ct_base,
         "tcr_nsga2_optimum": knee_results,
+        "nsga2_pareto_max_meoh": nsga2_pareto_max_meoh,
         "benchmark_khademi_2009": bench_data,
         "otp_and_eos_audit": otp_audit,
         "process_thermal_duties": process_duties,

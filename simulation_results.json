@@ -2,8 +2,8 @@
   "metadata": {
     "title": "Thermally Coupled Shell-and-Tube Reactor (TCR) Single Source of Truth",
     "version": "2.0.0",
-    "generated_utc": "2026-12-02T07:25:00Z",
-    "execution_time_total_s": 124.74,
+    "generated_utc": "2026-12-02T11:41:11Z",
+    "execution_time_total_s": 110.68,
     "N_tubes": 2962,
     "shell_inlet_pressure_bar": 2.5
   },
@@ -20,6 +20,7 @@
     "T_max_exo": 507.1435418832433,
     "T_mean_max": 507.1435418832433,
     "T_centerline_max": 508.5951214958946,
+    "T_radial_max": 508.5951214958946,
     "k_er_mean": 8.592186842162892,
     "T_exo_out": 504.70593106292233,
     "dP_tube": 0.3745353150332347,
@@ -92,6 +93,7 @@
     "T_max_exo": 531.9169861245264,
     "T_mean_max": 531.9169861245264,
     "T_centerline_max": 534.9874455404047,
+    "T_radial_max": 534.9874455404047,
     "k_er_mean": 8.56038112946065,
     "T_exo_out": 524.6775593547878,
     "dP_tube": 0.38040300245265474,
@@ -171,6 +173,7 @@
     "T_max_exo": 533.4499081396987,
     "T_mean_max": 533.4499081396987,
     "T_centerline_max": 534.3620723736635,
+    "T_radial_max": 534.3620723736635,
     "k_er_mean": 8.594456752361257,
     "T_max_endo": 525.6335933063009,
     "T_exo_out": 531.9765310580178,
@@ -260,6 +263,7 @@
     "T_max_exo": 551.4556695994003,
     "T_mean_max": 551.4556695994003,
     "T_centerline_max": 552.8723939481507,
+    "T_radial_max": 552.8723939481507,
     "k_er_mean": 8.608218984788657,
     "T_max_endo": 536.8660696328682,
     "T_exo_out": 518.1943274064452,
@@ -350,6 +354,7 @@
     "T_max_exo": 528.3198346887476,
     "T_mean_max": 528.3198346887476,
     "T_centerline_max": 529.5749958013752,
+    "T_radial_max": 529.5749958013752,
     "k_er_mean": 8.577063608613173,
     "T_max_endo": 518.4667789399804,
     "T_exo_out": 523.0467619380481,
@@ -427,6 +432,25 @@
       "F_exo_mol_s": 0.64
     },
     "F_exo_total_0": 0.64
+  },
+  "nsga2_pareto_max_meoh": {
+    "yield_net_COx": 30.78135544373281,
+    "yield_khademi_eq28": 34.35278401516138,
+    "X_CO2": 22.10939548194925,
+    "X_CH": 11.786524632952059,
+    "Benzene_rate_plant": 22.221840791905578,
+    "T_max_exo": 531.5073324354854,
+    "T_centerline_max": 532.9584412698516,
+    "T_radial_max": 532.9584412698516,
+    "dP_shell": 1.4900927956199015,
+    "bed_lifting_ratio": 2.0091673450429437,
+    "decision_variables": {
+      "T_exo_0_K": 513.5880531658094,
+      "T_endo_0_K": 491.39138563936956,
+      "F_endo_total_0_mol_s": 0.06700166638993756,
+      "P_endo_0_bar": 2.9047017508308466,
+      "F_exo_total_0_mol_s": 0.64
+    }
   },
   "benchmark_khademi_2009": {
     "khademi_published": {

@@ -56,8 +56,8 @@ def optimize_cmr(cfg: AppConfig) -> dict:
                 sol, geom, mode="conventional", is_conventional=True,
                 cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
             )
-            # Penalty if T_centerline_max > 535 K (identical ceiling constraint to TCR g1; 0.02 K buffer for coarse->fine grid)
-            T_peak = res.get('T_centerline_max', res['T_max_exo'])
+            # Penalty if T_radial_max > 535 K (protects both centerline during cooling and inner wall during heating; 0.02 K buffer for coarse->fine grid)
+            T_peak = res.get('T_radial_max', res.get('T_centerline_max', res['T_max_exo']))
             penalty = max(0.0, T_peak - (t_max_limit - 0.02)) * 200.0
             return -res['yield_net_COx'] + penalty
         except Exception:
@@ -173,9 +173,9 @@ class TCROptimizationProblem(ElementwiseProblem):
             f3 = float(res['T_max_exo'])
 
             # Constraints:
-            # g1: T_centerline_max <= 535.0 K (copper sintering limit, unified dynamic k_er)
+            # g1: T_radial_max <= 535.0 K (copper sintering limit across r in [0, R_in], unified dynamic k_er)
             # g2: P_shell_out >= 1.10 bar (positive exit pressure)
-            T_peak = float(res.get('T_centerline_max', res['T_max_exo']))
+            T_peak = float(res.get('T_radial_max', res.get('T_centerline_max', res['T_max_exo'])))
             P_out = float(res.get('P_shell_out', (P_endo / 1e5) - res['dP_shell']))
 
             g1 = T_peak - float(self.cfg.optimization.T_max_limit)
@@ -273,11 +273,11 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
                 cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
             )
 
-        cand_T_peak = float(cand_res.get('T_centerline_max', cand_res['T_max_exo']))
+        cand_T_peak = float(cand_res.get('T_radial_max', cand_res.get('T_centerline_max', cand_res['T_max_exo'])))
         p_out = float(cand_res.get('P_shell_out', (P_endo_cand / 1e5) - cand_res['dP_shell']))
 
         # Strictly verify hard constraints on high-resolution trajectory:
-        # T_centerline_max <= 535.0 K and P_shell_out >= 1.15 bar
+        # T_radial_max <= 535.0 K and P_shell_out >= 1.15 bar
         if cand_T_peak <= t_limit + 1e-4 and p_out >= p_knee_min - 1e-4:
             chosen_idx = int(idx)
             knee_x = cand_x
@@ -324,7 +324,7 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
                     sol_cand, geom, mode="countercurrent",
                     cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
                 )
-            cand_T_peak = float(cand_res.get('T_centerline_max', cand_res['T_max_exo']))
+            cand_T_peak = float(cand_res.get('T_radial_max', cand_res.get('T_centerline_max', cand_res['T_max_exo'])))
             p_out = float(cand_res.get('P_shell_out', (P_endo_cand / 1e5) - cand_res['dP_shell']))
             if cand_T_peak <= t_limit + 1e-4 and p_out >= 1.10 - 1e-4:
                 chosen_idx = int(idx)
@@ -378,6 +378,8 @@ def select_knee_point(X_valid: np.ndarray, F_valid: np.ndarray,
     res_knee['P_shell_out'] = float(knee_x[3] / 1e5) - float(res_knee['dP_shell'])
     if 'T_centerline_max' not in res_knee:
         res_knee['T_centerline_max'] = float(res_knee['T_max_exo'])
+    if 'T_radial_max' not in res_knee:
+        res_knee['T_radial_max'] = float(res_knee['T_centerline_max'])
 
     bed_weight_bar = float(cfg.cat_shell.rho_b * 9.80665 * geom.L / 1e5)
     bed_lifting_ratio = float(

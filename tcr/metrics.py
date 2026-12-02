@@ -108,13 +108,14 @@ def calc_stream_enthalpy_flow(F_arr: np.ndarray, species_list: list, T: float) -
     return float(H_tot)
 
 
-def calc_centerline_temp(T_mean: float, q_vol: float, R_in: float, k_er: float) -> float:
+def calc_centerline_temp(T_mean: float, q_vol_signed: float, R_in: float, k_er: float) -> float:
     """
-    Computes parabolic radial peak temperature (Froment & Bischoff / Dixon):
-        T_centerline = T_mean + (q_vol * R_in^2) / (8 * k_er)
-    Requires explicit local dynamic k_er (W/(m·K)).
+    Computes signed parabolic radial centerline temperature (Froment & Bischoff / Dixon):
+        T_centerline = T_mean + (q_vol_signed * R_in^2) / (8 * k_er)
+    Preserves the sign of q_vol_signed (q_vol_signed > 0 cooling: T_cl > T_mean;
+    q_vol_signed < 0 heating: T_cl < T_mean). Requires explicit local dynamic k_er (W/(m·K)).
     """
-    return float(T_mean + (q_vol * (R_in ** 2)) / (8.0 * max(k_er, 1e-3)))
+    return float(T_mean + (float(q_vol_signed) * (R_in ** 2)) / (8.0 * max(k_er, 1e-3)))
 
 
 def _calc_unified_centerline_max(
@@ -125,13 +126,17 @@ def _calc_unified_centerline_max(
     Q_wall_arr: np.ndarray,
     cat_tube: CatalystBedConfig = None,
     trans: TransportConfig = None,
-) -> tuple[float, float]:
+) -> tuple[float, float, float]:
     """
-    Computes peak radial centerline temperature using unified dynamic Bauer-Schlünder
-    effective radial thermal conductivity k_er(z) (~11.54 W/(m·K) at 0.640 mol/s)
+    Computes signed peak centerline temperature T_centerline_max (r = 0) and
+    overall peak radial catalyst temperature T_radial_max = max_{r in [0, R_in]} T(r, z)
+    using unified dynamic Bauer-Schlünder effective radial thermal conductivity k_er(z)
     consistent with tcr.transport.calc_hw_tube:
-        T_centerline(z) = T_mean(z) + (|Q_wall(z)| / A_tube) * R_in^2 / (8 * k_er(z))
-    Returns (T_centerline_max, k_er_mean).
+        q_vol_signed(z) = Q_wall(z) / A_tube
+        T_cl(z)         = T_mean(z) + q_vol_signed(z) * R_in^2 / (8 * k_er(z))
+        T_wall_in(z)    = T_mean(z) - q_vol_signed(z) * R_in^2 / (8 * k_er(z))
+        T_rad_max(z)    = max(T_cl(z), T_wall_in(z))
+    Returns (T_centerline_max, T_radial_max, k_er_mean).
     """
     cat_eff = (
         cat_tube
@@ -154,6 +159,8 @@ def _calc_unified_centerline_max(
     n_pts = len(T_exo)
     k_er_arr = np.zeros(n_pts)
     T_cl_arr = np.zeros(n_pts)
+    T_wall_in_arr = np.zeros(n_pts)
+    T_rad_max_arr = np.zeros(n_pts)
     R_in = geom.R_in
 
     for i in range(n_pts):
@@ -169,10 +176,14 @@ def _calc_unified_centerline_max(
         )
         k_er_i = float(details["k_er"])
         k_er_arr[i] = k_er_i
-        q_vol_i = abs(float(Q_wall_arr[i])) / geom.A_tube if i < len(Q_wall_arr) else 0.0
-        T_cl_arr[i] = calc_centerline_temp(float(T_exo[i]), q_vol_i, R_in, k_er=k_er_i)
+        q_vol_signed = float(Q_wall_arr[i]) / geom.A_tube if i < len(Q_wall_arr) else 0.0
+        T_cl_i = calc_centerline_temp(float(T_exo[i]), q_vol_signed, R_in, k_er=k_er_i)
+        T_wall_in_i = float(T_exo[i]) - q_vol_signed * (R_in ** 2) / (8.0 * max(k_er_i, 1e-3))
+        T_cl_arr[i] = T_cl_i
+        T_wall_in_arr[i] = T_wall_in_i
+        T_rad_max_arr[i] = max(T_cl_i, T_wall_in_i)
 
-    return float(np.max(T_cl_arr)), float(np.mean(k_er_arr))
+    return float(np.max(T_cl_arr)), float(np.max(T_rad_max_arr)), float(np.mean(k_er_arr))
 
 
 def calc_mechanical_hoop_stress(geom: ReactorGeometry,
@@ -484,7 +495,7 @@ def evaluate_run_metrics(sol, geom: ReactorGeometry, mode: str = "cocurrent",
 
         duties = calc_downstream_separation_and_duties(sol, geom, mode="conventional", is_conventional=True)
         T_mean_max = float(np.max(T_exo))
-        T_centerline_max, k_er_mean = _calc_unified_centerline_max(
+        T_centerline_max, T_radial_max, k_er_mean = _calc_unified_centerline_max(
             geom, F_exo, T_exo, P_exo, Q_wall_arr, cat_tube=cat_tube, trans=trans
         )
 
@@ -503,6 +514,7 @@ def evaluate_run_metrics(sol, geom: ReactorGeometry, mode: str = "cocurrent",
             'T_max_exo': float(T_mean_max),
             'T_mean_max': float(T_mean_max),
             'T_centerline_max': float(T_centerline_max),
+            'T_radial_max': float(T_radial_max),
             'k_er_mean': float(k_er_mean),
             'T_exo_out': float(T_exo[-1]),
             'dP_tube': float((P_exo[0] - P_exo[-1]) / 1e5),
@@ -599,7 +611,7 @@ def evaluate_run_metrics(sol, geom: ReactorGeometry, mode: str = "cocurrent",
 
     duties = calc_downstream_separation_and_duties(sol, geom, mode=mode, is_conventional=False)
     T_mean_max = float(np.max(T_exo))
-    T_centerline_max, k_er_mean = _calc_unified_centerline_max(
+    T_centerline_max, T_radial_max, k_er_mean = _calc_unified_centerline_max(
         geom, F_exo, T_exo, P_exo, Q_wall_arr, cat_tube=cat_tube, trans=trans
     )
 
@@ -647,6 +659,7 @@ def evaluate_run_metrics(sol, geom: ReactorGeometry, mode: str = "cocurrent",
         'T_max_exo': float(T_mean_max),
         'T_mean_max': float(T_mean_max),
         'T_centerline_max': float(T_centerline_max),
+        'T_radial_max': float(T_radial_max),
         'k_er_mean': float(k_er_mean),
         'T_max_endo': float(np.max(T_endo)),
         'T_exo_out': float(T_exo[-1]),
