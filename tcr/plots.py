@@ -1,11 +1,12 @@
 """
 Q1 Journal Publication Plotting Module (600 DPI PNG + Vector PDF).
-Generates all 5 canonical project figures in root and figures/:
-1. reactor_results.png               - Fig 1: OTP Theoretical Ceiling & PR-EOS Audit (Hero Figure)
-2. tcr_multiphysics_profiles.png     - Fig 2: 6-Panel Multiphysics Axial Profiles
-3. comparison_coupled_vs_conventional.png - Fig 3: First-Law Energy, Centerline Safety & Shell Hydraulics Audit
-4. nsga2_pareto_front.png            - Fig 4: NSGA-II Pareto Front under Thermodynamic Ceilings
-5. sensitivity_analysis.png          - Fig 5: 4-Panel Parametric Sensitivity (incl. h_o +/-30%)
+Generates all 6 canonical project figures exclusively inside figures/:
+1. figures/reactor_schematic.png              - Fig 1: Coupled TCR vs. Boiling-Water CMR Schematic
+2. figures/reactor_results.png                - Fig 2: OTP Theoretical Ceiling & PR-EOS Audit
+3. figures/tcr_multiphysics_profiles.png      - Fig 3: 6-Panel Multiphysics Axial Profiles
+4. figures/comparison_coupled_vs_conventional.png - Fig 4: First-Law Energy, Centerline Safety & Hydraulics Audit
+5. figures/nsga2_pareto_front.png             - Fig 5: NSGA-II Pareto Front under Thermodynamic Ceilings
+6. figures/sensitivity_analysis.png           - Fig 6: 4-Panel Parametric Sensitivity (incl. h_o +/-30%)
 """
 
 from pathlib import Path
@@ -13,7 +14,7 @@ from typing import Any, Dict, Optional
 import numpy as np
 import matplotlib as mpl
 import matplotlib.pyplot as plt
-from matplotlib.patches import Patch
+from matplotlib.patches import Patch, FancyBboxPatch, FancyArrowPatch, Rectangle
 from matplotlib.lines import Line2D
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 (registers 3D projection)
 
@@ -60,8 +61,7 @@ mpl.rcParams.update({
 
 def _save_pub_figure(fig: plt.Figure, out_path: str) -> None:
     """
-    Save figure at 600 DPI PNG to out_path AND save a matching vector PDF
-    (plus 600 DPI PNG copy when out_path targets root) under figures/.
+    Save figure at 600 DPI PNG to out_path AND save a matching vector PDF under figures/.
     """
     out_p = Path(out_path)
     if str(out_p.parent) not in ("", "."):
@@ -73,10 +73,6 @@ def _save_pub_figure(fig: plt.Figure, out_path: str) -> None:
     fig_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = fig_dir / f"{out_p.stem}.pdf"
     fig.savefig(str(pdf_path), format="pdf", bbox_inches="tight", facecolor="white")
-
-    if out_p.parent in (Path(""), Path(".")):
-        fig_png_path = fig_dir / out_p.name
-        fig.savefig(str(fig_png_path), dpi=600, bbox_inches="tight", facecolor="white")
 
     plt.close(fig)
 
@@ -155,7 +151,220 @@ def _calc_shell_conv_and_dp(fields: Dict[str, Any], is_counter: bool = False) ->
 
 
 # ------------------------------------------------------------------------------
-# FIGURE 1: Path A Hero Figure — OTP Ceiling & PR-EOS Audit
+# FIGURE 1: Vector Process & Boundary Schematic (TCR vs. CMR)
+# ------------------------------------------------------------------------------
+def plot_reactor_schematic(out_path: str = "figures/reactor_schematic.png") -> None:
+    """
+    Figure 1 (1x2 vector schematic):
+      (a) Thermally Coupled Reactor (TCR) Shell-and-Tube Unit Cell
+      (b) Conventional Boiling-Water Reactor (CMR) & Modeling Boundaries
+    Saves 600 DPI PNG + vector PDF inside figures/.
+    """
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(14.4, 6.2))
+    for ax in (ax1, ax2):
+        ax.set_xlim(-0.2, 10.2)
+        ax.set_ylim(0, 8.8)
+        ax.axis("off")
+
+    # ==========================================================================
+    # Panel (a): Thermally Coupled Reactor (TCR)
+    # ==========================================================================
+    ax1.text(
+        -0.1, 8.45,
+        "(a) Thermally Coupled Reactor (TCR) Unit Cell",
+        fontsize=11.8, fontweight="bold", color=PALETTE["charcoal"], ha="left", va="center"
+    )
+
+    # Outer shell jacket (top & bottom annular zones)
+    shell_top = FancyBboxPatch(
+        (2.1, 5.18), 5.8, 1.62, boxstyle="round,pad=0.04,rounding_size=0.12",
+        facecolor="#FFF3E0", edgecolor=PALETTE["vermilion"], linewidth=1.6, zorder=1
+    )
+    shell_bot = FancyBboxPatch(
+        (2.1, 2.28), 5.8, 1.62, boxstyle="round,pad=0.04,rounding_size=0.12",
+        facecolor="#FFF3E0", edgecolor=PALETTE["vermilion"], linewidth=1.6, zorder=1
+    )
+    ax1.add_patch(shell_top)
+    ax1.add_patch(shell_bot)
+
+    # Tube wall boundaries (ASME SA-213 T22)
+    ax1.add_patch(Rectangle((2.1, 5.05), 5.8, 0.13, facecolor="#9AA5B1", edgecolor=PALETTE["charcoal"], lw=0.8, zorder=3))
+    ax1.add_patch(Rectangle((2.1, 3.90), 5.8, 0.13, facecolor="#9AA5B1", edgecolor=PALETTE["charcoal"], lw=0.8, zorder=3))
+
+    # Inner exothermic tube bed
+    tube_box = Rectangle((2.1, 4.03), 5.8, 1.02, facecolor="#E3F2FD", edgecolor=PALETTE["blue"], lw=1.4, zorder=2)
+    ax1.add_patch(tube_box)
+
+    # Catalyst bed labels inside zones
+    ax1.text(
+        5.0, 4.54,
+        r"Exothermic Tube: $\mathrm{Cu/ZnO/Al_2O_3}$" + "\n" +
+        r"$\mathrm{CO_2/CO + H_2 \rightleftharpoons CH_3OH + H_2O}$ ($\eta_{\mathrm{exo}} = 0.35$)",
+        ha="center", va="center", fontsize=7.8, fontweight="bold", color=PALETTE["blue"], zorder=4
+    )
+    ax1.text(
+        5.0, 6.14,
+        r"Endothermic Annular Shell: $\mathrm{Pt/Al_2O_3}$ ($\varepsilon_{\mathrm{shell}} = 0.40$)" + "\n" +
+        r"$\mathrm{C_6H_{12} \rightleftharpoons C_6H_6 + 3H_2}$ ($\Delta H_{298}^\circ = +206.07\ \mathrm{kJ/mol}$)",
+        ha="center", va="center", fontsize=7.6, fontweight="bold", color=PALETTE["vermilion"], zorder=4
+    )
+    ax1.text(
+        5.0, 3.04,
+        r"SA-213 T22 Wall ($D_{\mathrm{in}}=38\ \mathrm{mm},\ D_{\mathrm{out}}=42\ \mathrm{mm},\ K_w=48\ \mathrm{W/(m\cdot K)}$)" + "\n" +
+        r"Bed-Lifting Check: $\mathcal{R}_{\mathrm{lift}} = \Delta P_{\mathrm{shell}} / P_{\mathrm{bed}} \geq 0.85 \Rightarrow$ Hold-Down Grid",
+        ha="center", va="center", fontsize=7.3, color=PALETTE["charcoal"], zorder=4
+    )
+
+    # Heat flux arrows q''(z) from tube -> shell
+    for x_q in (3.1, 5.0, 6.9):
+        arr_up = FancyArrowPatch((x_q, 4.95), (x_q, 5.42), arrowstyle="-|>", mutation_scale=12, lw=1.5, color=PALETTE["crimson"], zorder=5)
+        arr_dn = FancyArrowPatch((x_q, 4.13), (x_q, 3.66), arrowstyle="-|>", mutation_scale=12, lw=1.5, color=PALETTE["crimson"], zorder=5)
+        ax1.add_patch(arr_up)
+        ax1.add_patch(arr_dn)
+    ax1.text(
+        5.0, 5.45, r"$q''(z) = U(z)(T_{\mathrm{tube}} - T_{\mathrm{shell}})$",
+        ha="center", va="bottom", fontsize=7.4, fontweight="bold", color=PALETTE["crimson"],
+        bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.92), zorder=6
+    )
+
+    # Tube inlet & outlet arrows
+    ax1.add_patch(FancyArrowPatch((1.45, 4.54), (2.06, 4.54), arrowstyle="-|>", mutation_scale=13, lw=2.0, color=PALETTE["blue"], zorder=5))
+    ax1.text(
+        -0.12, 4.54,
+        "Syngas Feed\n" + r"$0.640\ \mathrm{mol/s}$" + "\n" + r"$76.98\ \mathrm{bar}$" + "\n" + r"$z = 0$",
+        ha="left", va="center", fontsize=7.4, color=PALETTE["blue"], fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor=PALETTE["blue"], lw=0.8, alpha=0.96), zorder=6
+    )
+
+    ax1.add_patch(FancyArrowPatch((7.94, 4.54), (8.55, 4.54), arrowstyle="-|>", mutation_scale=13, lw=2.0, color=PALETTE["blue"], zorder=5))
+    ax1.text(
+        10.12, 4.54,
+        "MeOH Product\n" + r"$T_{\mathrm{cl,max}} \leq 535\ \mathrm{K}$" + "\n" + r"$z = L\ (7.022\ \mathrm{m})$",
+        ha="right", va="center", fontsize=7.4, color=PALETTE["blue"], fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor=PALETTE["blue"], lw=0.8, alpha=0.96), zorder=6
+    )
+
+    # Shell inlet & outlet (Co-Current & Counter-Current arrows)
+    ax1.add_patch(FancyArrowPatch((0.65, 6.25), (2.06, 6.25), arrowstyle="-|>", mutation_scale=13, lw=2.0, color=PALETTE["vermilion"], zorder=5))
+    ax1.add_patch(FancyArrowPatch((7.94, 6.25), (9.35, 6.25), arrowstyle="-|>", mutation_scale=13, lw=2.0, color=PALETTE["vermilion"], zorder=5))
+    ax1.text(
+        0.95, 7.35,
+        "Shell Co-Curr. Inlet:\n" + r"$95\%\ \mathrm{C_6H_{12}}\ /\ 5\%\ \mathrm{H_2}$" + "\n" + r"$P_{\mathrm{endo},0} = 2.0\mathrm{-}3.0\ \mathrm{bar}$",
+        ha="center", va="center", fontsize=7.4, color=PALETTE["vermilion"], fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor=PALETTE["vermilion"], lw=0.8, alpha=0.96), zorder=6
+    )
+    ax1.text(
+        9.05, 7.35,
+        "Reformate Exit:\n" + r"$\mathrm{C_6H_6 + C_6H_{12} + H_2}$" + "\n" + r"$P_{\mathrm{shell,out}} \geq 1.15\ \mathrm{bar}$",
+        ha="center", va="center", fontsize=7.4, color=PALETTE["vermilion"], fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor=PALETTE["vermilion"], lw=0.8, alpha=0.96), zorder=6
+    )
+
+    # Counter-current flow indicator at bottom shell
+    ax1.add_patch(FancyArrowPatch((7.60, 2.48), (2.40, 2.48), arrowstyle="-|>", mutation_scale=12, lw=1.6, ls="--", color=PALETTE["amber"], zorder=5))
+    ax1.text(
+        5.0, 1.96,
+        r"Counter-Current Mode ($z: L \rightarrow 0$): Under-Relaxed Picard ($\alpha=0.70$, $\mathcal{C}=0.340$)",
+        ha="center", va="center", fontsize=7.6, color="#A66000", fontweight="bold"
+    )
+
+    # Bottom summary box on panel (a)
+    ax1.text(
+        5.0, 0.90,
+        "Battery-Limit Accounting: 0.0 kW external reaction cooling; charges CH vaporization/preheat,\n"
+        "extractive C6 distillation reboiler (1.5-2.5 MJ/kg_C6), condenser CW, and H2 PSA shaft work.",
+        ha="center", va="center", fontsize=7.6, color=PALETTE["charcoal"],
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#F8F9FA", edgecolor="#CCCCCC", lw=0.9)
+    )
+
+    # ==========================================================================
+    # Panel (b): Conventional Boiling-Water Methanol Reactor (CMR) & Solver Scope
+    # ==========================================================================
+    ax2.text(
+        -0.1, 8.45,
+        "(b) Conventional Boiling-Water Reactor (CMR) & Modeling Scope",
+        fontsize=11.8, fontweight="bold", color=PALETTE["charcoal"], ha="left", va="center"
+    )
+
+    # Boiling water jacket
+    jacket_top = FancyBboxPatch(
+        (2.1, 5.18), 5.8, 1.62, boxstyle="round,pad=0.04,rounding_size=0.12",
+        facecolor="#E0F2F1", edgecolor=PALETTE["green"], linewidth=1.6, zorder=1
+    )
+    jacket_bot = FancyBboxPatch(
+        (2.1, 2.28), 5.8, 1.62, boxstyle="round,pad=0.04,rounding_size=0.12",
+        facecolor="#E0F2F1", edgecolor=PALETTE["green"], linewidth=1.6, zorder=1
+    )
+    ax2.add_patch(jacket_top)
+    ax2.add_patch(jacket_bot)
+
+    ax2.add_patch(Rectangle((2.1, 5.05), 5.8, 0.13, facecolor="#9AA5B1", edgecolor=PALETTE["charcoal"], lw=0.8, zorder=3))
+    ax2.add_patch(Rectangle((2.1, 3.90), 5.8, 0.13, facecolor="#9AA5B1", edgecolor=PALETTE["charcoal"], lw=0.8, zorder=3))
+    ax2.add_patch(Rectangle((2.1, 4.03), 5.8, 1.02, facecolor="#E3F2FD", edgecolor=PALETTE["blue"], lw=1.4, zorder=2))
+
+    ax2.text(
+        5.0, 4.54,
+        r"Identical Exothermic Tube ($N_{\mathrm{tubes}} = 2962,\ L = 7.022\ \mathrm{m}$)" + "\n" +
+        r"VBF (1996) Kinetics ($\eta_{\mathrm{exo}} = 0.35$), Dynamic Bauer-Schlunder $k_{er}(z)$",
+        ha="center", va="center", fontsize=7.3, fontweight="bold", color=PALETTE["blue"], zorder=4
+    )
+    ax2.text(
+        5.0, 6.14,
+        r"Isothermal Boiling-Water Jacket ($T_{\mathrm{coolant}}$, $h_{\mathrm{cool}} = 6000\ \mathrm{W/(m^2\cdot K)}$)" + "\n" +
+        r"Recovers Exportable Medium-Pressure Steam Credit ($-\mathrm{MW}_{\mathrm{th}}$)",
+        ha="center", va="center", fontsize=7.4, fontweight="bold", color=PALETTE["green"], zorder=4
+    )
+    ax2.text(
+        5.0, 2.98,
+        r"Dixon (1996) $6(Bi+4)/(Bi+3)$ + Li & Finlayson (1977) Film" + "\n" +
+        r"Limit: $T_{\mathrm{cl,max}} \leq 535.0\ \mathrm{K}$ | ASME Lame $S_{\mathrm{allow}} = 123.0\ \mathrm{MPa}$",
+        ha="center", va="center", fontsize=7.3, color=PALETTE["charcoal"], zorder=4
+    )
+
+    for x_q in (3.1, 5.0, 6.9):
+        ax2.add_patch(FancyArrowPatch((x_q, 4.95), (x_q, 5.42), arrowstyle="-|>", mutation_scale=12, lw=1.5, color=PALETTE["green"], zorder=5))
+        ax2.add_patch(FancyArrowPatch((x_q, 4.13), (x_q, 3.66), arrowstyle="-|>", mutation_scale=12, lw=1.5, color=PALETTE["green"], zorder=5))
+
+    ax2.add_patch(FancyArrowPatch((1.45, 4.54), (2.06, 4.54), arrowstyle="-|>", mutation_scale=13, lw=2.0, color=PALETTE["blue"], zorder=5))
+    ax2.text(
+        -0.12, 4.54,
+        "Locked Syngas\n" + r"$0.640\ \mathrm{mol/s}$" + "\n" + r"$76.98\ \mathrm{bar}$" + "\n" + r"$(T_{\mathrm{exo},0},\ T_{\mathrm{cool}})$",
+        ha="left", va="center", fontsize=7.4, color=PALETTE["blue"], fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor=PALETTE["blue"], lw=0.8, alpha=0.96), zorder=6
+    )
+
+    ax2.add_patch(FancyArrowPatch((7.94, 4.54), (8.55, 4.54), arrowstyle="-|>", mutation_scale=13, lw=2.0, color=PALETTE["blue"], zorder=5))
+    ax2.text(
+        10.12, 4.54,
+        "MeOH Effluent\n" + r"Flash @ $308.15\ \mathrm{K}$" + "\n" + "FEHE Pinch\n" + r"($\Delta T_{\min}=15\ \mathrm{K}$)",
+        ha="right", va="center", fontsize=7.4, color=PALETTE["blue"], fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor=PALETTE["blue"], lw=0.8, alpha=0.96), zorder=6
+    )
+
+    ax2.add_patch(FancyArrowPatch((5.0, 6.84), (5.0, 7.50), arrowstyle="-|>", mutation_scale=13, lw=2.0, color=PALETTE["green"], zorder=5))
+    ax2.text(
+        5.0, 7.72,
+        r"Exportable MP Steam Credit ($Q_{\mathrm{wall}} = 6.13\ \mathrm{MW}_{\mathrm{th}}$ at Opt.)",
+        ha="center", va="center", fontsize=7.8, color=PALETTE["green"], fontweight="bold",
+        bbox=dict(boxstyle="round,pad=0.18", facecolor="white", edgecolor=PALETTE["green"], lw=0.8, alpha=0.96), zorder=6
+    )
+
+    ax2.text(
+        5.0, 1.05,
+        "Numerical & Optimization Architecture:\n"
+        "• IVP (CMR & Co-Curr.): Radau IIA (rtol=1e-7, atol=1e-9, 300 nodes)\n"
+        "• Counter-Curr. BVP: Picard (dT<1e-3 K, dF/F<1e-6, dP<1 Pa) + solve_bvp cross-check\n"
+        "• Ceilings & Audits: 5-node L-BFGS-B OTP | NSGA-II Pareto | Dual PR-EOS (k_ij=0.0)",
+        ha="center", va="center", fontsize=7.5, color=PALETTE["charcoal"],
+        bbox=dict(boxstyle="round,pad=0.35", facecolor="#F8F9FA", edgecolor="#CCCCCC", lw=0.9)
+    )
+
+    fig.tight_layout(pad=0.8)
+    _save_pub_figure(fig, out_path)
+
+
+# ------------------------------------------------------------------------------
+# FIGURE 2: Hero Figure — OTP Ceiling & PR-EOS Audit
 # ------------------------------------------------------------------------------
 def plot_reactor_results(
     sol_co: Any,
@@ -164,10 +373,10 @@ def plot_reactor_results(
     metrics_dict: Optional[Dict[str, Any]] = None,
     sol_cmr_opt: Optional[Any] = None,
     sol_knee: Optional[Any] = None,
-    out_path: str = "reactor_results.png",
+    out_path: str = "figures/reactor_results.png",
 ) -> None:
     """
-    Figure 1 (Path A Hero Figure, 1x2):
+    Figure 2 (1x2):
       (a) Optimal Temperature Profiles T*(z) vs. Realizable Reactors
       (b) Thermodynamic Yield Ceiling & PR-EOS Audit Ladder
     Gracefully falls back to standalone co-current profiles if otp_audit is None.
@@ -354,7 +563,7 @@ def plot_reactor_results(
 
 
 # ------------------------------------------------------------------------------
-# FIGURE 2: 6-Panel Multiphysics Axial Profiles
+# FIGURE 3: 6-Panel Multiphysics Axial Profiles
 # ------------------------------------------------------------------------------
 def plot_multiphysics_profiles(
     sol_co: Any,
@@ -363,10 +572,10 @@ def plot_multiphysics_profiles(
     geom: Any,
     sol_knee: Optional[Any] = None,
     sol_cmr_opt: Optional[Any] = None,
-    out_path: str = "tcr_multiphysics_profiles.png",
+    out_path: str = "figures/tcr_multiphysics_profiles.png",
 ) -> None:
     """
-    Figure 2 (2x3 Multiphysics Axial Profiles):
+    Figure 3 (2x3 Multiphysics Axial Profiles):
       Comparing Optimized CMR (or baseline CMR fallback), Co-Current Baseline,
       Counter-Current Baseline, and NSGA-II TCR Knee along axial coordinate z:
         (a) Tube & Shell Temperature Profiles (K) with 535.0 K sintering ceiling
@@ -533,17 +742,17 @@ def plot_multiphysics_profiles(
 
 
 # ------------------------------------------------------------------------------
-# FIGURE 3: Path A Engineering Audit — Energy, Centerline Safety & Hydraulics
+# FIGURE 4: Engineering Audit — Energy, Centerline Safety & Hydraulics
 # ------------------------------------------------------------------------------
 def plot_comparison_coupled_vs_conventional(
     sol_co: Any,
     sol_cv: Any,
     metrics_dict: Optional[Dict[str, Any]] = None,
     battery_limit: Optional[Dict[str, Any]] = None,
-    out_path: str = "comparison_coupled_vs_conventional.png",
+    out_path: str = "figures/comparison_coupled_vs_conventional.png",
 ) -> None:
     """
-    Figure 3 (Path A Engineering Audit, 1x3):
+    Figure 4 (Engineering Audit, 1x3):
       (a) First-Law Battery-Limit Heating Duties (MW_th) with separated MW_cw & MW_e note
       (b) Bulk vs. Radial Centerline Peak Temperature (K) across all 5 regimes
       (c) Shell Hydraulic Bed-Lifting Ratio (dP_shell / P_bed)
@@ -816,7 +1025,7 @@ def plot_pareto_frontier(
     opt_res: Dict[str, Any],
     metrics_dict: Optional[Dict[str, Any]] = None,
     otp_audit: Optional[Dict[str, Any]] = None,
-    out_path: str = "nsga2_pareto_front.png",
+    out_path: str = "figures/nsga2_pareto_front.png",
 ) -> None:
     """
     Figure 4 (NSGA-II Pareto Front under Thermodynamic Ceilings, 1x2):
@@ -998,7 +1207,7 @@ def plot_pareto_frontier(
 def plot_sensitivity_analysis(
     sens_results: Dict[str, Any],
     metrics_dict: Optional[Dict[str, Any]] = None,
-    out_path: str = "sensitivity_analysis.png",
+    out_path: str = "figures/sensitivity_analysis.png",
 ) -> None:
     """
     Figure 5 (2x2 Parametric Sensitivity Analysis):

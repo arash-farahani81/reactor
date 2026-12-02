@@ -1,18 +1,19 @@
 r"""
-Rigorous automated consistency checker for the Path A TCR manuscript.
+Automated consistency checker for the TCR manuscript.
 Verifies that:
 1. No unrendered template tags {{ ... }} exist.
-2. No forbidden marketing/overstated terms or stale pre-Path-A hardcoded artifacts
-   exist (e.g., '2.45e4', active constant 'k_er = 2.20', 'Bi_h = 3.45', '3.98 K',
-   'multi-scale', unqualified 'green hydrogen', 'high-purity hydrogen', 'chemical-grade benzene').
-3. Mandatory Path A engineering derivations and concepts are present.
-4. LaTeX syntax integrity: line-by-line scan for balanced $ delimiters and
-   strictly escaped \% inside math mode.
-5. Every simulated Path A metric in TCR_Methanol_Cyclohexane_Manuscript.md strictly
-   matches simulation_results.json (including all 5 regimes, gross Eq. 28 & net yields,
-   OTP ceiling, PR-EOS audit, cmr_steam_credit_MW, bed_lifting_ratio, T_centerline_max,
-   unified dynamic k_er_mean, benchmark table rows, and eta_sweep values).
-6. Synchronization of simulation_summary.md with simulation_results.json.
+2. No forbidden marketing/overstated terms, internal jargon, or stale hardcoded artifacts exist.
+3. Mandatory engineering derivations and concepts are present.
+4. LaTeX syntax integrity: line-by-line scan for balanced $ delimiters, strictly
+   escaped \% inside math mode, and no non-ASCII en-dashes inside math mode.
+5. Elsevier structural & formatting gates:
+   - Single-paragraph Abstract <= 250 words
+   - Highlights bullets strictly <= 85 characters each (including spaces)
+   - 100% 1-to-1 citation bijection between body [1]-[N] and References
+   - Sequential Tables 1-9, Figures 1-6 (in figures/), and numbered Equations (1)-(N)
+6. Every simulated metric in TCR_Methanol_Cyclohexane_Manuscript.md strictly
+   matches simulation_results.json.
+7. Synchronization of simulation_summary.md with simulation_results.json.
 """
 
 import json
@@ -48,7 +49,7 @@ def _pattern_present(text: str, pattern: str) -> bool:
 def _require_key(mapping: dict, key: str, desc: str):
     if not isinstance(mapping, dict) or key not in mapping or mapping[key] is None:
         raise KeyError(
-            f"Missing required Path A key '{desc}' in simulation_results.json. "
+            f"Missing required simulation key '{desc}' in simulation_results.json. "
             "Re-run `python run_all.py` before running check_manuscript_consistency.py."
         )
     return mapping[key]
@@ -60,7 +61,49 @@ FORBIDDEN_PATTERNS = [
     ("Stale Biot number Bi_h = 3.45 (from k_er=2.20)", r"Bi_h\s*=\s*3\.45"),
     ("Stale radial overshoot 3.98 K (from k_er=2.20)", r"3\.98\s*\\?text\{?\s*K\}?"),
     ("Stale ideal-gas underprediction claim (+3-6 pp)", r"\+3[-–]6\s*(?:%|percentage\s+points)|3[-–]6\s*percentage\s+points"),
+    ("Raw mermaid code block", r"```mermaid"),
 ]
+
+INTERNAL_JARGON_PATTERNS = [
+    ("Internal phase label 'Path A'", r"\bPath A\b"),
+    ("Internal acronym 'SSOT'", r"\bSSOT\b"),
+    ("Raw identifier 'use_dynamic_thiele'", r"use_dynamic_thiele"),
+    ("Raw identifier 'ho_factor'", r"ho_factor"),
+    ("Raw identifier 'kinetics_graaf_benchmark'", r"kinetics_graaf_benchmark"),
+    ("Raw identifier 'khademi_literal'", r"khademi_literal"),
+    ("Raw identifier 'khademi_thermo'", r"khademi_thermo"),
+]
+
+
+def _extract_section(text: str, heading: str) -> str:
+    """Extract markdown section body between `## <heading>` and the next `## ` heading."""
+    m = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, flags=re.MULTILINE)
+    if not m:
+        return ""
+    rest = text[m.end():]
+    m_next = re.search(r"^##\s+", rest, flags=re.MULTILINE)
+    return (rest[:m_next.start()] if m_next else rest).strip()
+
+
+def _parse_citation_tokens(body_text: str) -> set[int]:
+    """Extract all numeric bracketed citation IDs [k] or [k1, k2] or [k1-k2] from prose/tables."""
+    cited: set[int] = set()
+    # Strip markdown image/link brackets, ORCID bracket placeholder, display math, and inline math
+    cleaned = re.sub(r"ORCID:\s*\[[^\]]*\]", " ", body_text)
+    cleaned = re.sub(r"!?\[[^\]]*\]\([^\)]*\)", " ", cleaned)
+    cleaned = re.sub(r"\$\$.*?\$\$", " ", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"\$[^\$\n]+\$", " ", cleaned)
+    # Match integer-only bracket groups such as [1], [1,3], [1-4], [1, 15, 16]
+    for grp in re.findall(r"(?<!\\)\[(\d+(?:\s*(?:,|-|–)\s*\d+)*)\]", cleaned):
+        for part in re.split(r"\s*,\s*", grp.strip()):
+            bounds = re.split(r"\s*[-–]\s*", part)
+            if len(bounds) == 2:
+                lo, hi = int(bounds[0]), int(bounds[1])
+                if hi >= lo and (hi - lo) <= 50:
+                    cited.update(range(lo, hi + 1))
+            elif len(bounds) == 1:
+                cited.add(int(bounds[0]))
+    return cited
 
 
 def check_consistency(
@@ -81,7 +124,7 @@ def check_consistency(
     if unrendered:
         errors.append(f"Found unrendered template tags: {unrendered}")
 
-    # 2. Check for forbidden misleading terms & stale pre-Path-A artifacts
+    # 2. Check for forbidden misleading terms, stale artifacts & internal jargon
     text_lower = text.lower()
     if "multi-scale" in text_lower:
         errors.append("Forbidden term 'multi-scale' found in manuscript (must use 1D pseudo-homogeneous).")
@@ -94,14 +137,18 @@ def check_consistency(
 
     for label, pat in FORBIDDEN_PATTERNS:
         if re.search(pat, text, flags=re.IGNORECASE):
-            errors.append(f"Stale pre-Path-A artifact found in manuscript: {label}.")
+            errors.append(f"Stale/forbidden artifact found in manuscript: {label}.")
+
+    for label, pat in INTERNAL_JARGON_PATTERNS:
+        if re.search(pat, text):
+            errors.append(f"Internal jargon found in manuscript: {label}.")
 
     # 2b. Check for duplicate sign typography (++ or +-)
     dup_signs = re.findall(r"(?:\+\+|\+-)\d", text)
     if dup_signs:
         errors.append(f"Duplicate sign typography detected in manuscript: {dup_signs}")
 
-    # 3. Check for mandatory Path A engineering derivations & concepts
+    # 3. Check for mandatory engineering derivations & concepts
     required_concepts = [
         ("Wassiljewa variable fluid thermal conductivity", "wassiljewa"),
         ("Le Chatelier equilibrium conversion bound", "le chatelier"),
@@ -115,13 +162,73 @@ def check_consistency(
         ("Upward-flow bed-lifting ratio & hold-down grid", "bed-lifting"),
         ("Hold-down grid hydraulic mitigation", "hold-down grid"),
         ("Industrial operability & scope limitations", "industrial operability"),
-        ("Extractive distillation literature basis (Qin et al., 2013)", "qin et al."),
+        ("Extractive distillation literature basis (Qin et al.)", "qin et al."),
+        ("Nomenclature section", "## nomenclature"),
+        ("CRediT Authorship Contribution Statement", "## credit authorship contribution statement"),
+        ("Declaration of Competing Interest", "## declaration of competing interest"),
+        ("Funding section", "## funding"),
+        ("Data and Code Availability", "## data and code availability"),
     ]
     for name, snippet in required_concepts:
         if snippet not in text_lower:
-            errors.append(f"Missing mandatory Path A concept/derivation in manuscript: {name} ('{snippet}' not found).")
+            errors.append(f"Missing mandatory concept/section in manuscript: {name} ('{snippet}' not found).")
 
-    # 4. Strict line-by-line LaTeX syntax gate (odd $ delimiters and unescaped % in math mode)
+    # 3b. Elsevier Highlights (<= 85 chars each) & Abstract (single paragraph, <= 250 words)
+    highlights_sec = _extract_section(text, "Highlights")
+    highlight_lines = [ln.strip() for ln in highlights_sec.splitlines() if ln.strip().startswith("- ") and ln.strip() != "---"]
+    if not (3 <= len(highlight_lines) <= 5):
+        errors.append(f"Highlights must have 3-5 bullets, found {len(highlight_lines)}.")
+    for idx, hline in enumerate(highlight_lines, start=1):
+        bullet_txt = hline[2:].strip()
+        if len(bullet_txt) > 85:
+            errors.append(f"Highlight {idx} exceeds 85 characters ({len(bullet_txt)} chars): '{bullet_txt}'")
+
+    abstract_sec = re.sub(r"\n---\s*$", "", _extract_section(text, "Abstract")).strip()
+    abstract_paras = [p.strip() for p in re.split(r"\n\s*\n", abstract_sec) if p.strip()]
+    if len(abstract_paras) != 1:
+        errors.append(f"Abstract must be a single paragraph, found {len(abstract_paras)} paragraphs.")
+    abstract_words = re.findall(r"\S+", abstract_sec)
+    if not (150 <= len(abstract_words) <= 250):
+        errors.append(f"Abstract word count must be 150-250 words, found {len(abstract_words)} words.")
+
+    # 3c. Citation bijection check between body [1]-[N] and References
+    ref_match = re.search(r"^##\s+8\.\s+References\s*$", text, flags=re.MULTILINE)
+    if not ref_match:
+        errors.append("Missing '## 8. References' section.")
+    else:
+        body_part = text[:ref_match.start()]
+        refs_part = text[ref_match.end():]
+        ref_nums = [int(n) for n in re.findall(r"^(\d+)\.\s+", refs_part, flags=re.MULTILINE)]
+        expected_seq = list(range(1, len(ref_nums) + 1))
+        if ref_nums != expected_seq:
+            errors.append(f"References are not numbered sequentially 1..N: {ref_nums}")
+        ref_set = set(ref_nums)
+        cited_set = _parse_citation_tokens(body_part)
+        uncited = sorted(ref_set - cited_set)
+        orphan = sorted(cited_set - ref_set)
+        if uncited:
+            errors.append(f"Uncited references in References list: {uncited}")
+        if orphan:
+            errors.append(f"Orphan citation numbers in body text not in References: {orphan}")
+
+    # 3d. Sequential Tables 1-9, Figures 1-6 in figures/, and Equations (1)-(N)
+    table_nums = [int(n) for n in re.findall(r"^\*\*Table\s+(\d+)\.\*\*", text, flags=re.MULTILINE)]
+    if table_nums != list(range(1, 10)):
+        errors.append(f"Tables must be sequentially captioned Tables 1..9, found {table_nums}")
+
+    fig_imgs = re.findall(r"!\[Figure\s+(\d+):[^\]]*\]\(([^)]+)\)", text)
+    fig_nums = [int(n) for n, _ in fig_imgs]
+    if fig_nums != list(range(1, 7)):
+        errors.append(f"Figures must be sequentially numbered Figures 1..6, found {fig_nums}")
+    for fnum, fpath in fig_imgs:
+        if not fpath.startswith("figures/"):
+            errors.append(f"Figure {fnum} image link must point to 'figures/', found '{fpath}'")
+
+    eq_tags = [int(n) for n in re.findall(r"\\tag\{(\d+)\}", text)]
+    if not eq_tags or eq_tags != list(range(1, len(eq_tags) + 1)):
+        errors.append(f"Display equations must have sequential \\tag{{1}}..{{N}}, found {eq_tags}")
+
+    # 4. Strict line-by-line LaTeX syntax gate (odd $, unescaped %, en-dashes in math)
     for line_idx, line_str in enumerate(text.splitlines(), start=1):
         line_inline = re.sub(r"\$\$.*?\$\$", "", line_str)
         if line_inline.count("$") % 2 != 0:
@@ -130,12 +237,16 @@ def check_consistency(
         for block in re.findall(r"\$\$(.*?)\$\$", line_str):
             if re.search(r"(?<!\\)%", block):
                 errors.append(f"Line {line_idx}: Unescaped '%' found inside display math: '$${block}$$'")
+            if "\u2013" in block:
+                errors.append(f"Line {line_idx}: Non-ASCII en-dash found inside display math: '$${block}$$'")
 
         for block in re.findall(r"\$([^\$\n]+)\$", line_inline):
             if re.search(r"(?<!\\)%", block):
                 errors.append(f"Line {line_idx}: Unescaped '%' found inside inline math: '${block}$'")
+            if "\u2013" in block:
+                errors.append(f"Line {line_idx}: Non-ASCII en-dash found inside inline math: '${block}$'")
 
-    # 5. Exact numerical consistency checks against simulation_results.json (Path A)
+    # 5. Exact numerical consistency checks against simulation_results.json
     cmr_base = _require_key(res, "conventional_baseline", "conventional_baseline")
     cmr_opt = _require_key(res, "conventional_optimized", "conventional_optimized")
     co = _require_key(res, "cocurrent_baseline", "cocurrent_baseline")
@@ -156,16 +267,13 @@ def check_consistency(
     eos_diff_str = f"{'+' if eos_diff >= 0.0 else ''}{eos_diff:.2f}"
 
     checks = [
-        # Equal-throughput syngas feed lock
         ("Locked syngas feed rate", f"{float(_require_key(knee_vars, 'F_exo_mol_s', 'knee.F_exo_mol_s')):.3f}"),
-        # CMR Baseline
         ("CMR baseline Eq.28 yield", f"{float(cmr_base['yield_khademi_eq28']):.2f}%"),
         ("CMR baseline net yield", f"{float(cmr_base['yield_net_COx']):.2f}%"),
         ("CMR baseline daily ton", f"{float(cmr_base['daily_meoh_ton']):.2f}"),
         ("CMR baseline peak T", f"{float(cmr_base['T_max_exo']):.1f} K"),
         ("CMR baseline centerline T", f"{float(cmr_base['T_centerline_max']):.1f} K"),
         ("CMR baseline steam credit", f"{float(cmr_base['cmr_steam_credit_MW']):.2f} MW"),
-        # CMR Optimized
         ("CMR opt Eq.28 yield", f"{float(cmr_opt['yield_khademi_eq28']):.2f}%"),
         ("CMR opt net yield", f"{float(cmr_opt['yield_net_COx']):.2f}%"),
         ("CMR opt daily ton", f"{float(cmr_opt['daily_meoh_ton']):.2f}"),
@@ -173,19 +281,16 @@ def check_consistency(
         ("CMR opt centerline T", f"{float(cmr_opt['T_centerline_max']):.1f} K"),
         ("CMR opt dynamic k_er", f"{float(cmr_opt['k_er_mean']):.2f}"),
         ("CMR opt steam credit", f"{float(cmr_opt['cmr_steam_credit_MW']):.2f} MW"),
-        # TCR Co-Current Baseline
         ("TCR Co-current Eq.28 yield", f"{float(co['yield_khademi_eq28']):.2f}%"),
         ("TCR Co-current net yield", f"{float(co['yield_net_COx']):.2f}%"),
         ("TCR Co-current benzene ton", f"{float(co['daily_benzene_ton']):.2f}"),
         ("TCR Co-current H2 ton", f"{float(co['daily_h2_ton']):.2f}"),
         ("TCR Co-current bed-lifting ratio", f"{float(co['bed_lifting_ratio']):.2f}"),
-        # TCR Counter-Current Baseline
         ("TCR Counter-current Eq.28 yield", f"{float(counter['yield_khademi_eq28']):.2f}%"),
         ("TCR Counter-current net yield", f"{float(counter['yield_net_COx']):.2f}%"),
         ("TCR Counter-current benzene ton", f"{float(counter['daily_benzene_ton']):.2f}"),
         ("TCR Counter-current H2 ton", f"{float(counter['daily_h2_ton']):.2f}"),
         ("TCR Counter-current bed-lifting ratio", f"{float(counter['bed_lifting_ratio']):.2f}"),
-        # TCR NSGA-II Knee Point
         ("TCR Knee Eq.28 yield", f"{float(knee['yield_khademi_eq28']):.2f}%"),
         ("TCR Knee net yield", f"{float(knee['yield_net_COx']):.2f}%"),
         ("TCR Knee daily ton", f"{float(knee['daily_meoh_ton']):.2f}"),
@@ -196,19 +301,16 @@ def check_consistency(
         ("TCR Knee dynamic k_er", f"{float(knee['k_er_mean']):.2f}"),
         ("TCR Knee bed-lifting ratio", f"{float(knee['bed_lifting_ratio']):.2f}"),
         ("TCR Knee bed weight bar", f"{float(knee['bed_weight_bar']):.3f}"),
-        # Battery-limit duties
         ("Baseline TCR total feed preheat duty", f"{float(duties['total_feed_preheat_duty_MW']):.2f} MW"),
         ("TCR Knee feed preheat duty", f"{float(knee['total_feed_preheat_duty_MW']):.2f} MW"),
         ("TCR Knee extractive distillation reboiler", f"{float(knee['Q_reboiler_sep_MW']):.2f} MW"),
         ("TCR Knee PSA H2 work", f"{float(knee['W_psa_H2_MW']):.2f}"),
-        # Khademi Benchmark (Gross Eq. 28 + Net)
         ("Benchmark CMR Eq.28 yield", f"{float(bench_cmr['yield_pct']):.2f}%"),
         ("Benchmark CMR net yield", f"{float(bench_cmr['yield_net_pct']):.2f}%"),
         ("Benchmark OTCR thermo Eq.28 yield", f"{float(bench_tcr['yield_pct']):.2f}%"),
         ("Benchmark OTCR thermo net yield", f"{float(bench_tcr['yield_net_pct']):.2f}%"),
         ("Benchmark OTCR literal Eq.28 yield", f"{float(bench_lit['yield_pct']):.2f}%"),
         ("Benchmark OTCR literal net yield", f"{float(bench_lit['yield_net_pct']):.2f}%"),
-        # OTP Ceiling & PR-EOS Audit
         ("OTP ceiling net yield (eta=0.35)", f"{float(otp_035['otp_yield_net']):.2f}%"),
         ("Best isothermal net yield (eta=0.35)", f"{float(otp_035['best_isothermal_yield_net']):.2f}%"),
         ("OTP ceiling net yield (eta=1.0)", f"{float(otp_100['otp_yield_net']):.2f}%"),
@@ -217,7 +319,6 @@ def check_consistency(
         ("EOS audit delta pp", eos_diff_str),
     ]
 
-    # Dual PR-EOS (CMR K_phi+Z and TCR Knee) & Battery-limit FEHE/VLE/PSA checks
     eos_cmr_kphi = eos_cmp.get("cmr_optimized", {}).get("pr_eos_kphi_z_only", {})
     if "yield_net_COx" in eos_cmr_kphi:
         checks.append(("EOS CMR K_phi+Z net yield", f"{float(eos_cmr_kphi['yield_net_COx']):.2f}%"))
@@ -233,9 +334,8 @@ def check_consistency(
 
     for label, pattern in checks:
         if not _pattern_present(text, pattern):
-            errors.append(f"Missing expected Path A value for {label}: '{pattern}' not found in manuscript.")
+            errors.append(f"Missing expected value for {label}: '{pattern}' not found in manuscript.")
 
-    # Verify eta_sweep table values if structured list present
     sens = res.get("sensitivity_analysis", {})
     eta_sweep = sens.get("eta_sweep")
     if isinstance(eta_sweep, list):
@@ -244,7 +344,6 @@ def check_consistency(
             if not _pattern_present(text, y_str):
                 errors.append(f"Missing eta_sweep yield ({rec['eta']}): '{y_str}' not found in manuscript.")
 
-    # Verify ho_sensitivity table values if structured list present
     ho_sweep = sens.get("ho_sensitivity")
     if isinstance(ho_sweep, list):
         for rec in ho_sweep:
@@ -261,7 +360,6 @@ def check_consistency(
                             f"Missing ho_sensitivity {field} (ho_factor={rec.get('ho_factor')}): '{val_str}' not found in manuscript."
                         )
 
-    # Verify dynamic shell Pt catalyst inventory and counter-current Picard iterations if present
     if "shell_catalyst_mass_ton" in knee:
         cat_str = f"{float(knee['shell_catalyst_mass_ton']):.2f}"
         if cat_str not in text:
@@ -294,12 +392,16 @@ def check_consistency(
                 errors.append(f"Discrepancy in simulation_summary.md: '{val}' ({label}) not found.")
 
     if errors:
-        print("❌ Path A Manuscript Consistency Check FAILED:")
+        print("❌ Manuscript Consistency Check FAILED:")
         for e in errors:
             print(f"  - {e}")
         sys.exit(1)
     else:
-        print("✓ Path A Manuscript Consistency Check PASSED! 100% numerical match with simulation_results.json.")
+        print(
+            f"✓ Manuscript Consistency Check PASSED! "
+            f"(Abstract={len(abstract_words)} words, Highlights={len(highlight_lines)}<=85 chars, "
+            f"Refs=1..{len(ref_nums)} bijection, Tables=1..9, Figures=1..6, Eqs=1..{len(eq_tags)})"
+        )
 
 
 if __name__ == "__main__":

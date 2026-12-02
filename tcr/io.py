@@ -89,11 +89,11 @@ def export_simulation_summary(data: dict, md_path: str = "simulation_summary.md"
 
     with open(md_path, "w", encoding="utf-8") as f:
         f.write("# Thermally Coupled Reactor (TCR) Simulation Performance Summary\n\n")
-        f.write("Generated from Single Source of Truth architecture (`tcr/` package).\n\n")
+        f.write("Generated directly from `simulation_results.json` via the `tcr/` package.\n\n")
         f.write("| Performance Indicator | CMR Baseline | CMR Optimized | TCR Co-Current | TCR Counter-Current | TCR NSGA-II Optimum |\n")
         f.write("| :--- | :--- | :--- | :--- | :--- | :--- |\n")
-        f.write(f"| **Methanol Gross Yield (Eq. 28, %)** | {conv.get('yield_khademi_eq28', 0.0):.2f}% | {conv_opt.get('yield_khademi_eq28', 0.0):.2f}% | {co.get('yield_khademi_eq28', 0.0):.2f}% | {ct.get('yield_khademi_eq28', 0.0):.2f}% | **{knee.get('yield_khademi_eq28', 0.0):.2f}%** |\n")
-        f.write(f"| **Methanol Net COx Yield (%)** | {conv.get('yield_net_COx', 0.0):.2f}% | {conv_opt.get('yield_net_COx', 0.0):.2f}% | {co.get('yield_net_COx', 0.0):.2f}% | {ct.get('yield_net_COx', 0.0):.2f}% | **{knee.get('yield_net_COx', 0.0):.2f}%** |\n")
+        f.write(f"| **Gross MeOH Yield Eq. (28) (%)** | {conv.get('yield_khademi_eq28', 0.0):.2f}% | {conv_opt.get('yield_khademi_eq28', 0.0):.2f}% | {co.get('yield_khademi_eq28', 0.0):.2f}% | {ct.get('yield_khademi_eq28', 0.0):.2f}% | **{knee.get('yield_khademi_eq28', 0.0):.2f}%** |\n")
+        f.write(f"| **Net COx MeOH Yield (%)** | {conv.get('yield_net_COx', 0.0):.2f}% | {conv_opt.get('yield_net_COx', 0.0):.2f}% | {co.get('yield_net_COx', 0.0):.2f}% | {ct.get('yield_net_COx', 0.0):.2f}% | **{knee.get('yield_net_COx', 0.0):.2f}%** |\n")
         f.write(f"| **Methanol Production (mol/s)** | {conv.get('MeOH_rate_net_plant', 0.0):.2f} | {conv_opt.get('MeOH_rate_net_plant', 0.0):.2f} | {co.get('MeOH_rate_net_plant', 0.0):.2f} | {ct.get('MeOH_rate_net_plant', 0.0):.2f} | **{knee.get('MeOH_rate_net_plant', 0.0):.2f}** |\n")
         f.write(f"| **Methanol Production (ton/day)** | {conv.get('daily_meoh_ton', 0.0):.2f} | {conv_opt.get('daily_meoh_ton', 0.0):.2f} | {co.get('daily_meoh_ton', 0.0):.2f} | {ct.get('daily_meoh_ton', 0.0):.2f} | **{knee.get('daily_meoh_ton', 0.0):.2f}** |\n")
         f.write(f"| **CO₂ Conversion (%)** | {conv.get('X_CO2', 0.0):.2f}% | {conv_opt.get('X_CO2', 0.0):.2f}% | {co.get('X_CO2', 0.0):.2f}% | {ct.get('X_CO2', 0.0):.2f}% | **{knee.get('X_CO2', 0.0):.2f}%** |\n")

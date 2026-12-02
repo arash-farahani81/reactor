@@ -1,11 +1,11 @@
 # Thermally Coupled Reactor (TCR) Simulation Performance Summary
 
-Generated from Single Source of Truth architecture (`tcr/` package).
+Generated directly from `simulation_results.json` via the `tcr/` package.
 
 | Performance Indicator | CMR Baseline | CMR Optimized | TCR Co-Current | TCR Counter-Current | TCR NSGA-II Optimum |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Methanol Gross Yield (Eq. 28, %)** | 24.34% | 34.84% | 32.94% | 33.18% | **33.78%** |
-| **Methanol Net COx Yield (%)** | 20.77% | 31.27% | 29.37% | 29.61% | **30.21%** |
+| **Gross MeOH Yield Eq. (28) (%)** | 24.34% | 34.84% | 32.94% | 33.18% | **33.78%** |
+| **Net COx MeOH Yield (%)** | 20.77% | 31.27% | 29.37% | 29.61% | **30.21%** |
 | **Methanol Production (mol/s)** | 55.12 | 82.99 | 77.95 | 78.59 | **80.18** |
 | **Methanol Production (ton/day)** | 152.59 | 229.76 | 215.79 | 217.57 | **221.96** |
 | **CO₂ Conversion (%)** | 15.12% | 22.35% | 22.54% | 21.17% | **21.68%** |

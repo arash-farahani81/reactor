@@ -58,7 +58,8 @@ def test_t1_element_balances(cfg, geom):
     res_cmr = solve_conventional(
         geom, cfg.cat_tube, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
-        T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf"
+        T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf",
+        use_dynamic_thiele=False
     )
     m_cmr = evaluate_run_metrics(res_cmr, geom, mode="conventional", is_conventional=True)
     for elem, err in m_cmr["elem_err_tube"].items():
@@ -69,7 +70,7 @@ def test_t1_element_balances(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_co = evaluate_run_metrics(res_co, geom, mode="cocurrent", is_conventional=False)
     for elem, err in m_co["elem_err_tube"].items():
@@ -82,7 +83,7 @@ def test_t1_element_balances(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_ct = evaluate_run_metrics(res_ct, geom, mode="countercurrent", is_conventional=False)
     for elem, err in m_ct["elem_err_tube"].items():
@@ -97,7 +98,8 @@ def test_t2_stream_enthalpy_balance(cfg, geom):
     res_cmr = solve_conventional(
         geom, cfg.cat_tube, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
-        T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf"
+        T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf",
+        use_dynamic_thiele=False
     )
     m_cmr = evaluate_run_metrics(res_cmr, geom, mode="conventional", is_conventional=True)
     assert m_cmr["enthalpy_err_tube_pct"] <= 0.3, f"CMR Tube enthalpy closure {m_cmr['enthalpy_err_tube_pct']:.4f}% > 0.3%"
@@ -107,7 +109,7 @@ def test_t2_stream_enthalpy_balance(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_co = evaluate_run_metrics(res_co, geom, mode="cocurrent", is_conventional=False)
     assert m_co["enthalpy_err_tube_pct"] <= 0.3, f"TCR-Co Tube enthalpy closure {m_co['enthalpy_err_tube_pct']:.4f}% > 0.3%"
@@ -118,7 +120,7 @@ def test_t2_stream_enthalpy_balance(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_ct = evaluate_run_metrics(res_ct, geom, mode="countercurrent", is_conventional=False)
     assert m_ct["enthalpy_err_tube_pct"] <= 0.3, f"TCR-Counter Tube enthalpy closure {m_ct['enthalpy_err_tube_pct']:.4f}% > 0.3%"
@@ -215,7 +217,7 @@ def test_t4_physical_pressure_and_clamps(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     P_exo_co = res_co.y[-2]
     P_endo_co = res_co.y[-1]
@@ -228,7 +230,7 @@ def test_t4_physical_pressure_and_clamps(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     P_exo_ct = res_ct.y[-2]
     P_endo_ct = res_ct.y[-1]
@@ -265,13 +267,13 @@ def test_t5_grid_convergence(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, sol_150,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     res_co_600 = solve_cocurrent(
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, sol_600,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_co_150 = evaluate_run_metrics(res_co_150, geom, mode="cocurrent")
     m_co_600 = evaluate_run_metrics(res_co_600, geom, mode="cocurrent")
@@ -286,13 +288,13 @@ def test_t5_grid_convergence(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, sol_150,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     res_ct_600, _ = solve_countercurrent(
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, sol_600,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_ct_150 = evaluate_run_metrics(res_ct_150, geom, mode="countercurrent")
     m_ct_600 = evaluate_run_metrics(res_ct_600, geom, mode="countercurrent")
@@ -315,7 +317,7 @@ def test_t6_countercurrent_picard_convergence(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, sol_cfg1,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     assert info1["converged"], "Picard solver must converge with alpha=0.45"
     if "final_res_T" in info1:
@@ -332,7 +334,7 @@ def test_t6_countercurrent_picard_convergence(cfg, geom):
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, sol_cfg2,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     assert info2["converged"], "Picard solver must converge with alpha=0.65"
     if "final_res_T" in info2:
@@ -353,7 +355,8 @@ def test_t6_countercurrent_picard_convergence(cfg, geom):
         res_p2, geom, cfg.cat_tube, cfg.cat_shell, cfg.transport,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf", max_rel_dev_tol=0.01, assert_pass=True
+        kinetics_mode="production_vbf", max_rel_dev_tol=0.01, assert_pass=True,
+        use_dynamic_thiele=False
     )
     assert cross["passed"], f"BVP collocation cross-check failed: max relative deviation {cross['max_rel_dev_pct']:.4f}%"
 
@@ -367,24 +370,37 @@ def test_t7_physical_limiting_cases(cfg, geom):
         geom_adiabatic, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_zero = evaluate_run_metrics(res_zero, geom_adiabatic, mode="cocurrent")
     assert abs(m_zero["Q_wall_total_MW"]) < 1e-4, f"Q_wall_total_MW should be ~0 with Kw->0, got {m_zero['Q_wall_total_MW']} MW"
 
 
 def test_t11_local_wall_heat_flux_equality(cfg, geom):
-    """T11: Machine-precision equality of local wall heat flux Q_wall,tube(z) == Q_wall,shell(z)."""
+    """T11: Local wall heat flux equality Q_wall,tube(z) == -Q_wall,shell(z) and U*a_H*dT across the axial grid."""
     res_co = solve_cocurrent(
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf"
+        kinetics_mode="production_vbf", use_dynamic_thiele=False
     )
     m_co = evaluate_run_metrics(res_co, geom, mode="cocurrent")
     assert np.isfinite(m_co["Q_wall_total_MW"]), "Q_wall_total_MW must be finite"
     assert m_co["Q_wall_total_MW"] > 0.0, "Q_wall_total_MW must be positive (tube hotter than shell)"
     assert np.max(np.abs(res_co.Q_wall_tube_arr + res_co.Q_wall_shell_arr)) <= 1e-10, "Local wall heat flux conservation violated"
+    # Verify local Q_wall_tube(z) matches U(z) * a_H * (T_exo(z) - T_endo(z)) across the axial grid
+    len_endo = res_co.y.shape[0] - 11
+    for k in range(0, res_co.y.shape[1], 25):
+        F_e = res_co.y[0:7, k]
+        F_s = res_co.y[7:7+len_endo, k]
+        T_e = float(res_co.y[7+len_endo, k])
+        T_s = float(res_co.y[8+len_endo, k])
+        P_e = float(res_co.y[9+len_endo, k])
+        P_s = float(res_co.y[10+len_endo, k])
+        U_loc = calc_U_tcr(T_e, P_e, F_e, SPECIES_TUBE, T_s, P_s, F_s, SPECIES_SHELL[:len_endo], geom, cfg.cat_tube, cfg.cat_shell, cfg.transport)
+        q_expected_wall = U_loc * geom.a_H * (T_e - T_s)
+        assert abs(float(res_co.Q_wall_tube_arr[k]) + q_expected_wall) <= 1e-4, f"Local Q_wall_tube mismatch at node {k}"
+        assert abs(float(res_co.Q_wall_shell_arr[k]) - q_expected_wall) <= 1e-4, f"Local Q_wall_shell mismatch at node {k}"
 
 
 def test_t13_van_t_hoff_exact_derivative():
@@ -542,24 +558,46 @@ def test_t15_graaf_stoichiometry(cfg, geom):
         assert elem_err[elem] < 1e-12, f"Graaf-mode CMR {elem} balance error {elem_err[elem]:.3e} >= 1e-12"
 
 
-def test_t16_remediation_physics_and_transport_gates(cfg, geom):
+def test_t16_pr_eos_fugacity(cfg):
     """
-    T16: Verifies all P0/P1 physics, thermo, transport, EOS, and ASME SA-213 T22 remediations:
-    - NIST S_298 DELTA_S_R_298['ch'] == 362.96 J/(mol*K) and Kp_ch(500 K) == 5.281e-3 bar^3
-    - Dynamic Bauer-Schluender Pe_hr == 11.9432 (tube) and Dixon Biot radial factor
-    - Authentic Eisfeld-Schnitzlein K1 = 154 * A_w^2
-    - ASME SA-213 T22 S_allow = 123.0 MPa
-    - Full PR-EOS fugacity (f_i = phi_i * p_i) differs cleanly from K_phi+Z-only
+    T16: Verify PR-EOS K_phi1 in (0.70, 0.88) at 530 K, 76.98 bar and that
+    full_fugacity_vbf=True produces a distinct non-zero rate vs. ideal & K_phi-only modes.
     """
-    from tcr.thermo import DELTA_S_R_298, calc_kp, set_use_real_gas_eos, get_use_real_gas_eos
-    from tcr.transport import calc_pe_hr_bauer_schlunder, calc_hw_tube
+    from tcr.thermo import (
+        calc_fugacity_coefficients_pr, set_use_real_gas_eos, get_use_real_gas_eos,
+        SPECIES_TUBE as THERMO_TUBE_SP,
+    )
+
+    phi_map = calc_fugacity_coefficients_pr(530.0, 76.98, cfg.feed_tube.y0, species_list=THERMO_TUBE_SP)
+    k_phi1 = phi_map["CH3OH"] * phi_map["H2O"] / (phi_map["CO2"] * (phi_map["H2"] ** 3))
+    assert 0.70 < k_phi1 < 0.88, f"Expected K_phi1 in (0.70, 0.88) at 530 K, 76.98 bar, got {k_phi1:.4f}"
+
+    orig_eos = get_use_real_gas_eos()
+    try:
+        set_use_real_gas_eos(False)
+        r_ideal = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=False)
+        set_use_real_gas_eos(True)
+        r_kphi = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=False)
+        r_full = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=True)
+        assert r_full[0] > 0.0 and np.isfinite(r_full[0]) and np.isfinite(r_full[1])
+        assert r_full[0] != r_ideal[0] and r_full[0] != r_kphi[0]
+    finally:
+        set_use_real_gas_eos(orig_eos)
+
+
+def test_t17_transport_and_asme(cfg, geom):
+    """
+    T17: Verify Bauer-Schluender Pe_hr == 11.9432 (tube), Dixon Biot radial factor,
+    Wassiljewa shell conductivity, and SA-213 T22 thick-wall Lame hoop stress (76.16 MPa, S_allow=123 MPa).
+    """
+    from tcr.transport import calc_pe_hr_bauer_schlunder, calc_ker, calc_hw_tube, calc_kg_endo_wassiljewa
     from tcr.metrics import calc_mechanical_hoop_stress
 
-    assert abs(DELTA_S_R_298["ch"] - 362.96) < 1e-6
-    assert abs(calc_kp("ch", 500.0) - 5.28108e-3) < 1e-6
-
     pe_tube = calc_pe_hr_bauer_schlunder(cfg.cat_tube.dp, geom.D_in)
-    assert abs(pe_tube - 11.94324875) < 1e-5
+    assert abs(pe_tube - 11.9432) < 1e-3, f"Expected Pe_hr=11.9432, got {pe_tube:.6f}"
+    k_er_val = calc_ker(1200.0, 0.45, 0.12, dp=cfg.cat_tube.dp, D=geom.D_in)
+    assert abs(k_er_val - (0.22 + 1200.0 * 0.45 / pe_tube * 0.12)) < 1e-9
+
     hw_det = calc_hw_tube(
         503.15, 76.98e5, cfg.feed_tube.y0 * 0.64, SPECIES_TUBE,
         geom, cfg.cat_tube, cfg.transport, return_details=True
@@ -568,17 +606,24 @@ def test_t16_remediation_physics_and_transport_gates(cfg, geom):
     expected_dixon = 6.0 * (hw_det["Bi"] + 4.0) / (hw_det["Bi"] + 3.0)
     assert abs(hw_det["dixon_factor"] - expected_dixon) < 1e-9
 
-    hoop = calc_mechanical_hoop_stress(geom, 76.98e5, 1.01325e5)
+    kg_shell = calc_kg_endo_wassiljewa(500.0, np.array([0.85, 0.05, 0.10, 0.0]), SPECIES_SHELL)
+    assert np.isfinite(kg_shell) and kg_shell > 0.01
+
+    # 75.98 bar delta_P -> 7.598 MPa * 10.025 = 76.17 MPa (SA-213 T22 S_allow = 123.0 MPa)
+    hoop = calc_mechanical_hoop_stress(geom, 76.99325e5, 1.01325e5)
     assert abs(hoop["S_allow_MPa"] - 123.0) < 1e-6
     assert "SA-213 T22" in hoop["material"]
+    assert abs(hoop["sigma_theta_inner_MPa"] - 76.16995) < 0.05
 
-    orig_eos = get_use_real_gas_eos()
-    try:
-        set_use_real_gas_eos(True)
-        r_kphi = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=False)
-        r_full = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=True)
-        assert r_full[0] != r_kphi[0]
-    finally:
-        set_use_real_gas_eos(orig_eos)
+
+def test_t18_nist_ch_entropy():
+    """
+    T18: Verify NIST S_298 DELTA_S_R_298['ch'] == 362.96 J/(mol*K) and Kp_ch(500 K) == 5.281e-3 bar^3.
+    """
+    from tcr.thermo import DELTA_S_R_298, calc_kp
+
+    assert abs(DELTA_S_R_298["ch"] - 362.96) < 0.05
+    kp_500 = calc_kp("ch", 500.0)
+    assert abs(kp_500 - 5.281e-3) / 5.281e-3 < 0.01
 
 

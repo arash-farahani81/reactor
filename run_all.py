@@ -26,8 +26,8 @@ from tcr.metrics import evaluate_run_metrics
 from tcr.optimize import optimize_cmr, run_nsga2_tcr
 from tcr.benchmark import run_khademi_benchmark, run_otp_and_eos_audit
 from tcr.plots import (
-    plot_multiphysics_profiles, plot_pareto_frontier, plot_reactor_results,
-    plot_comparison_coupled_vs_conventional, plot_sensitivity_analysis
+    plot_reactor_schematic, plot_multiphysics_profiles, plot_pareto_frontier,
+    plot_reactor_results, plot_comparison_coupled_vs_conventional, plot_sensitivity_analysis
 )
 from tcr.io import (
     calc_process_thermal_duties, export_simulation_results, export_simulation_summary
@@ -318,7 +318,7 @@ def main():
     # ──────────────────────────────────────────────────────────────────────────
     # Step 7: Master Metrics Assembly, Plotting (600 DPI PNG + Vector PDF) & SSOT Export
     # ──────────────────────────────────────────────────────────────────────────
-    print("\n[7/7] Generating All 5 Q1 Figures (600 DPI PNG + Vector PDF) & Serializing SSOT Deliverables...")
+    print("\n[7/7] Generating All 6 Q1 Figures (600 DPI PNG + Vector PDF) & Serializing Deliverables...")
 
     # Process thermal duties (baseline TCR, NOT knee_results)
     process_duties = calc_process_thermal_duties(cfg, geom, res_co_base)
@@ -418,25 +418,26 @@ def main():
         kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
     )
 
+    plot_reactor_schematic(out_path="figures/reactor_schematic.png")
     plot_reactor_results(
         sol_co_base, geom, otp_audit=otp_audit, metrics_dict=master_ssot,
-        sol_cmr_opt=sol_cmr_opt, sol_knee=sol_knee, out_path="reactor_results.png"
+        sol_cmr_opt=sol_cmr_opt, sol_knee=sol_knee, out_path="figures/reactor_results.png"
     )
     plot_multiphysics_profiles(
         sol_co_base, sol_ct_base, sol_cmr_base, geom,
-        sol_knee=sol_knee, sol_cmr_opt=sol_cmr_opt, out_path="tcr_multiphysics_profiles.png"
+        sol_knee=sol_knee, sol_cmr_opt=sol_cmr_opt, out_path="figures/tcr_multiphysics_profiles.png"
     )
     plot_comparison_coupled_vs_conventional(
         sol_co_base, sol_cmr_base, metrics_dict=master_ssot,
-        battery_limit=battery_limit_energy, out_path="comparison_coupled_vs_conventional.png"
+        battery_limit=battery_limit_energy, out_path="figures/comparison_coupled_vs_conventional.png"
     )
     plot_pareto_frontier(
-        opt_res, metrics_dict=master_ssot, otp_audit=otp_audit, out_path="nsga2_pareto_front.png"
+        opt_res, metrics_dict=master_ssot, otp_audit=otp_audit, out_path="figures/nsga2_pareto_front.png"
     )
     plot_sensitivity_analysis(
-        sens_results_export, metrics_dict=master_ssot, out_path="sensitivity_analysis.png"
+        sens_results_export, metrics_dict=master_ssot, out_path="figures/sensitivity_analysis.png"
     )
-    print("  ✓ All 5 Q1 figures (600 DPI PNG + vector PDF) successfully generated.")
+    print("  ✓ All 6 Q1 figures (600 DPI PNG + vector PDF) successfully generated inside figures/.")
 
     master_ssot["metadata"]["execution_time_total_s"] = round(time.time() - t_start_total, 2)
     export_simulation_results(master_ssot, "simulation_results.json")
