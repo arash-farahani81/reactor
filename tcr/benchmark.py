@@ -147,43 +147,48 @@ def run_otp_and_eos_audit(
 
     audit_res: Dict[str, Any] = {}
 
-    # Part (a): Isothermal sweep & Optimal Temperature Profile (OTP) ceiling
-    for eta_val in [0.35, 1.0]:
-        best_iso_net = -np.inf
-        best_iso_eq28 = -np.inf
-        best_T_iso = 495.0
+    # Part (a): Isothermal sweep & Optimal Temperature Profile (OTP) ceiling (always ideal-gas VBF basis)
+    orig_eos_otp = get_use_real_gas_eos()
+    set_use_real_gas_eos(False)
+    try:
+        for eta_val in [0.35, 1.0]:
+            best_iso_net = -np.inf
+            best_iso_eq28 = -np.inf
+            best_T_iso = 495.0
 
-        for T_iso in np.linspace(495.0, 535.0, 9):
-            y_net, y_eq28 = _eval_prescribed_T_profile(np.array([T_iso, T_iso], dtype=float), eta_val)
-            if y_net > best_iso_net:
-                best_iso_net = y_net
-                best_iso_eq28 = y_eq28
-                best_T_iso = float(T_iso)
+            for T_iso in np.linspace(495.0, 535.0, 9):
+                y_net, y_eq28 = _eval_prescribed_T_profile(np.array([T_iso, T_iso], dtype=float), eta_val)
+                if y_net > best_iso_net:
+                    best_iso_net = y_net
+                    best_iso_eq28 = y_eq28
+                    best_T_iso = float(T_iso)
 
-        def _otp_obj(T_vec: np.ndarray) -> float:
-            y_net_val, _ = _eval_prescribed_T_profile(T_vec, eta_val)
-            return -y_net_val
+            def _otp_obj(T_vec: np.ndarray) -> float:
+                y_net_val, _ = _eval_prescribed_T_profile(T_vec, eta_val)
+                return -y_net_val
 
-        x0 = np.array([535.0, 530.0, 525.0, 520.0, 515.0], dtype=float)
-        bounds = [(480.0, 535.0)] * 5
-        opt_res = minimize(
-            _otp_obj,
-            x0=x0,
-            method="L-BFGS-B",
-            bounds=bounds,
-            options={"maxiter": 35, "eps": 1e-2},
-        )
-        otp_nodes = np.clip(np.asarray(opt_res.x, dtype=float), 480.0, 535.0)
-        otp_net, otp_eq28 = _eval_prescribed_T_profile(otp_nodes, eta_val)
+            x0 = np.array([535.0, 530.0, 525.0, 520.0, 515.0], dtype=float)
+            bounds = [(480.0, 535.0)] * 5
+            opt_res = minimize(
+                _otp_obj,
+                x0=x0,
+                method="L-BFGS-B",
+                bounds=bounds,
+                options={"maxiter": 35, "eps": 1e-2},
+            )
+            otp_nodes = np.clip(np.asarray(opt_res.x, dtype=float), 480.0, 535.0)
+            otp_net, otp_eq28 = _eval_prescribed_T_profile(otp_nodes, eta_val)
 
-        audit_res[f"eta_{eta_val}"] = {
-            "best_isothermal_yield_net": float(best_iso_net),
-            "best_isothermal_yield_eq28": float(best_iso_eq28),
-            "best_T_iso": float(best_T_iso),
-            "otp_yield_net": float(otp_net),
-            "otp_yield_eq28": float(otp_eq28),
-            "otp_T_nodes": [float(t) for t in otp_nodes],
-        }
+            audit_res[f"eta_{eta_val}"] = {
+                "best_isothermal_yield_net": float(best_iso_net),
+                "best_isothermal_yield_eq28": float(best_iso_eq28),
+                "best_T_iso": float(best_T_iso),
+                "otp_yield_net": float(otp_net),
+                "otp_yield_eq28": float(otp_eq28),
+                "otp_T_nodes": [float(t) for t in otp_nodes],
+            }
+    finally:
+        set_use_real_gas_eos(orig_eos_otp)
 
     # Part (b): Dual Real-Gas Peng-Robinson EOS vs. Ideal-Gas Comparison on BOTH CMR_opt and TCR_knee
     cat_exo_035 = CatalystBedConfig(

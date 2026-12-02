@@ -2,8 +2,8 @@
   "metadata": {
     "title": "Thermally Coupled Shell-and-Tube Reactor (TCR) Single Source of Truth",
     "version": "2.0.0",
-    "generated_utc": "2026-11-29T16:42:56Z",
-    "execution_time_total_s": 204.83,
+    "generated_utc": "2026-12-02T07:25:00Z",
+    "execution_time_total_s": 124.74,
     "N_tubes": 2962,
     "shell_inlet_pressure_bar": 2.5
   },

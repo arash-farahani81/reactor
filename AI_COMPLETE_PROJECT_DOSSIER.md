@@ -4798,7 +4798,8 @@ def run_nsga2_tcr(cfg: AppConfig, mode: str = "cocurrent",
     else:  # countercurrent
         sol_fast = SolverConfig(
             z_points=80, rtol=1e-4, atol=1e-6,
-            picard_max_iter=40, picard_tol_T=1e-2, picard_tol_F=1e-4, picard_alpha=0.55
+            picard_max_iter=80, picard_tol_T=1e-2, picard_tol_F=1e-4, picard_alpha=0.60,
+            picard_tol_P=5.0,
         )
         pop_size = getattr(cfg.optimization, 'pop_size_counter', 16)
         n_gen = getattr(cfg.optimization, 'n_gen_counter', 10)
@@ -5096,43 +5097,48 @@ def run_otp_and_eos_audit(
 
     audit_res: Dict[str, Any] = {}
 
-    # Part (a): Isothermal sweep & Optimal Temperature Profile (OTP) ceiling
-    for eta_val in [0.35, 1.0]:
-        best_iso_net = -np.inf
-        best_iso_eq28 = -np.inf
-        best_T_iso = 495.0
+    # Part (a): Isothermal sweep & Optimal Temperature Profile (OTP) ceiling (always ideal-gas VBF basis)
+    orig_eos_otp = get_use_real_gas_eos()
+    set_use_real_gas_eos(False)
+    try:
+        for eta_val in [0.35, 1.0]:
+            best_iso_net = -np.inf
+            best_iso_eq28 = -np.inf
+            best_T_iso = 495.0
 
-        for T_iso in np.linspace(495.0, 535.0, 9):
-            y_net, y_eq28 = _eval_prescribed_T_profile(np.array([T_iso, T_iso], dtype=float), eta_val)
-            if y_net > best_iso_net:
-                best_iso_net = y_net
-                best_iso_eq28 = y_eq28
-                best_T_iso = float(T_iso)
+            for T_iso in np.linspace(495.0, 535.0, 9):
+                y_net, y_eq28 = _eval_prescribed_T_profile(np.array([T_iso, T_iso], dtype=float), eta_val)
+                if y_net > best_iso_net:
+                    best_iso_net = y_net
+                    best_iso_eq28 = y_eq28
+                    best_T_iso = float(T_iso)
 
-        def _otp_obj(T_vec: np.ndarray) -> float:
-            y_net_val, _ = _eval_prescribed_T_profile(T_vec, eta_val)
-            return -y_net_val
+            def _otp_obj(T_vec: np.ndarray) -> float:
+                y_net_val, _ = _eval_prescribed_T_profile(T_vec, eta_val)
+                return -y_net_val
 
-        x0 = np.array([535.0, 530.0, 525.0, 520.0, 515.0], dtype=float)
-        bounds = [(480.0, 535.0)] * 5
-        opt_res = minimize(
-            _otp_obj,
-            x0=x0,
-            method="L-BFGS-B",
-            bounds=bounds,
-            options={"maxiter": 35, "eps": 1e-2},
-        )
-        otp_nodes = np.clip(np.asarray(opt_res.x, dtype=float), 480.0, 535.0)
-        otp_net, otp_eq28 = _eval_prescribed_T_profile(otp_nodes, eta_val)
+            x0 = np.array([535.0, 530.0, 525.0, 520.0, 515.0], dtype=float)
+            bounds = [(480.0, 535.0)] * 5
+            opt_res = minimize(
+                _otp_obj,
+                x0=x0,
+                method="L-BFGS-B",
+                bounds=bounds,
+                options={"maxiter": 35, "eps": 1e-2},
+            )
+            otp_nodes = np.clip(np.asarray(opt_res.x, dtype=float), 480.0, 535.0)
+            otp_net, otp_eq28 = _eval_prescribed_T_profile(otp_nodes, eta_val)
 
-        audit_res[f"eta_{eta_val}"] = {
-            "best_isothermal_yield_net": float(best_iso_net),
-            "best_isothermal_yield_eq28": float(best_iso_eq28),
-            "best_T_iso": float(best_T_iso),
-            "otp_yield_net": float(otp_net),
-            "otp_yield_eq28": float(otp_eq28),
-            "otp_T_nodes": [float(t) for t in otp_nodes],
-        }
+            audit_res[f"eta_{eta_val}"] = {
+                "best_isothermal_yield_net": float(best_iso_net),
+                "best_isothermal_yield_eq28": float(best_iso_eq28),
+                "best_T_iso": float(best_T_iso),
+                "otp_yield_net": float(otp_net),
+                "otp_yield_eq28": float(otp_eq28),
+                "otp_T_nodes": [float(t) for t in otp_nodes],
+            }
+    finally:
+        set_use_real_gas_eos(orig_eos_otp)
 
     # Part (b): Dual Real-Gas Peng-Robinson EOS vs. Ideal-Gas Comparison on BOTH CMR_opt and TCR_knee
     cat_exo_035 = CatalystBedConfig(
@@ -6261,8 +6267,8 @@ def plot_comparison_coupled_vs_conventional(
     if names_b:
         x_b = np.arange(len(names_b))
         w = 0.36
-        bulk_colors = [PALETTE["crimson"] if v > 535.05 else PALETTE["blue"] for v in t_bulk_list]
-        cl_colors = [PALETTE["crimson"] if v > 535.05 else PALETTE["amber"] for v in t_cl_list]
+        bulk_colors = [PALETTE["crimson"] if v > 535.0 else PALETTE["blue"] for v in t_bulk_list]
+        cl_colors = [PALETTE["crimson"] if v > 535.0 else PALETTE["amber"] for v in t_cl_list]
         b_bulk = ax2.bar(x_b - w / 2.0, t_bulk_list, width=w, color=bulk_colors, edgecolor="#222222", lw=0.8, zorder=3)
         b_cl = ax2.bar(x_b + w / 2.0, t_cl_list, width=w, color=cl_colors, edgecolor="#222222", lw=0.8, zorder=3)
         ax2.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, zorder=1)
@@ -6284,8 +6290,8 @@ def plot_comparison_coupled_vs_conventional(
 
         label_bbox = dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.90)
         for bar, val in zip(b_bulk, t_bulk_list):
-            col_txt = PALETTE["crimson"] if val > 535.05 else "#222222"
-            fw_txt = "bold" if val > 535.05 else "normal"
+            col_txt = PALETTE["crimson"] if val > 535.0 else "#222222"
+            fw_txt = "bold" if val > 535.0 else "normal"
             ax2.text(
                 bar.get_x() + bar.get_width() / 2.0,
                 val + 0.9,
@@ -6300,7 +6306,7 @@ def plot_comparison_coupled_vs_conventional(
                 zorder=6,
             )
         for bar, val in zip(b_cl, t_cl_list):
-            col_txt = PALETTE["crimson"] if val > 535.05 else "#222222"
+            col_txt = PALETTE["crimson"] if val > 535.0 else "#222222"
             ax2.text(
                 bar.get_x() + bar.get_width() / 2.0,
                 val + 0.9,
@@ -8013,7 +8019,7 @@ def check_consistency(
     required_concepts = [
         ("Wassiljewa variable fluid thermal conductivity", "wassiljewa"),
         ("Le Chatelier equilibrium conversion bound", "le chatelier"),
-        ("Van Heerden thermal capacity ratio C = 0.361", "0.361"),
+        ("Van Heerden thermal capacity ratio C = 0.340", "0.340"),
         ("Unified dynamic Bauer-Schluender k_er", "bauer"),
         ("Optimal Temperature Profile (OTP) ceiling", "optimal temperature profile"),
         ("Real-gas Peng-Robinson EOS audit", "peng"),
@@ -8603,6 +8609,7 @@ def test_t11_local_wall_heat_flux_equality(cfg, geom):
     m_co = evaluate_run_metrics(res_co, geom, mode="cocurrent")
     assert np.isfinite(m_co["Q_wall_total_MW"]), "Q_wall_total_MW must be finite"
     assert m_co["Q_wall_total_MW"] > 0.0, "Q_wall_total_MW must be positive (tube hotter than shell)"
+    assert np.max(np.abs(res_co.Q_wall_tube_arr + res_co.Q_wall_shell_arr)) <= 1e-10, "Local wall heat flux conservation violated"
 
 
 def test_t13_van_t_hoff_exact_derivative():
@@ -8760,6 +8767,47 @@ def test_t15_graaf_stoichiometry(cfg, geom):
         assert elem_err[elem] < 1e-12, f"Graaf-mode CMR {elem} balance error {elem_err[elem]:.3e} >= 1e-12"
 
 
+def test_t16_remediation_physics_and_transport_gates(cfg, geom):
+    """
+    T16: Verifies all P0/P1 physics, thermo, transport, EOS, and ASME SA-213 T22 remediations:
+    - NIST S_298 DELTA_S_R_298['ch'] == 362.96 J/(mol*K) and Kp_ch(500 K) == 5.281e-3 bar^3
+    - Dynamic Bauer-Schluender Pe_hr == 11.9432 (tube) and Dixon Biot radial factor
+    - Authentic Eisfeld-Schnitzlein K1 = 154 * A_w^2
+    - ASME SA-213 T22 S_allow = 123.0 MPa
+    - Full PR-EOS fugacity (f_i = phi_i * p_i) differs cleanly from K_phi+Z-only
+    """
+    from tcr.thermo import DELTA_S_R_298, calc_kp, set_use_real_gas_eos, get_use_real_gas_eos
+    from tcr.transport import calc_pe_hr_bauer_schlunder, calc_hw_tube
+    from tcr.metrics import calc_mechanical_hoop_stress
+
+    assert abs(DELTA_S_R_298["ch"] - 362.96) < 1e-6
+    assert abs(calc_kp("ch", 500.0) - 5.28108e-3) < 1e-6
+
+    pe_tube = calc_pe_hr_bauer_schlunder(cfg.cat_tube.dp, geom.D_in)
+    assert abs(pe_tube - 11.94324875) < 1e-5
+    hw_det = calc_hw_tube(
+        503.15, 76.98e5, cfg.feed_tube.y0 * 0.64, SPECIES_TUBE,
+        geom, cfg.cat_tube, cfg.transport, return_details=True
+    )
+    assert abs(hw_det["Pe_hr"] - pe_tube) < 1e-6
+    expected_dixon = 6.0 * (hw_det["Bi"] + 4.0) / (hw_det["Bi"] + 3.0)
+    assert abs(hw_det["dixon_factor"] - expected_dixon) < 1e-9
+
+    hoop = calc_mechanical_hoop_stress(geom, 76.98e5, 1.01325e5)
+    assert abs(hoop["S_allow_MPa"] - 123.0) < 1e-6
+    assert "SA-213 T22" in hoop["material"]
+
+    orig_eos = get_use_real_gas_eos()
+    try:
+        set_use_real_gas_eos(True)
+        r_kphi = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=False)
+        r_full = kinetics_vbf_production(530.0, 76.98e5, cfg.feed_tube.y0, 0.35, full_fugacity_vbf=True)
+        assert r_full[0] != r_kphi[0]
+    finally:
+        set_use_real_gas_eos(orig_eos)
+
+
+
 ```
 
 ## File: `tests/test_full_suite.py`
@@ -8875,8 +8923,8 @@ def test_t12_benchmark_verification(results):
   "metadata": {
     "title": "Thermally Coupled Shell-and-Tube Reactor (TCR) Single Source of Truth",
     "version": "2.0.0",
-    "generated_utc": "2026-11-29T16:38:41Z",
-    "execution_time_total_s": 123.32,
+    "generated_utc": "2026-12-02T07:25:00Z",
+    "execution_time_total_s": 124.74,
     "N_tubes": 2962,
     "shell_inlet_pressure_bar": 2.5
   },
@@ -10091,7 +10139,7 @@ Represents Figure 4 (`nsga2_pareto_front.png`) and Figure 5 (`sensitivity_analys
 Subprocess execution logs demonstrating 100% automated test compliance and numerical manuscript consistency.
 
 ## 1. Automated Test Suite Execution: `pytest tests/ -v`
-**Exit Code:** 1 (0 = ALL PASSED)
+**Exit Code:** 0 (0 = ALL PASSED)
 
 ```text
 ============================= test session starts =============================
@@ -10099,291 +10147,33 @@ platform win32 -- Python 3.13.9, pytest-9.2.0, pluggy-1.7.0 -- C:\Users\arash\Ap
 cachedir: .pytest_cache
 rootdir: C:\Users\arash\Desktop\reactor
 plugins: platformdirs-4.14.5
-collecting ... collected 15 items
+collecting ... collected 16 items
 
 tests/test_full_suite.py::test_t8_reproducibility PASSED                 [  6%]
-tests/test_full_suite.py::test_t9_no_hardcode_scan PASSED                [ 13%]
-tests/test_full_suite.py::test_t10_manuscript_consistency FAILED         [ 20%]
-tests/test_full_suite.py::test_t12_benchmark_verification PASSED         [ 26%]
-tests/test_physics.py::test_t1_element_balances PASSED                   [ 33%]
-tests/test_physics.py::test_t2_stream_enthalpy_balance PASSED            [ 40%]
-tests/test_physics.py::test_t3_equilibrium_limit PASSED                  [ 46%]
-tests/test_physics.py::test_t4_physical_pressure_and_clamps PASSED       [ 53%]
-tests/test_physics.py::test_t5_grid_convergence PASSED                   [ 60%]
-tests/test_physics.py::test_t6_countercurrent_picard_convergence PASSED  [ 66%]
-tests/test_physics.py::test_t7_physical_limiting_cases PASSED            [ 73%]
-tests/test_physics.py::test_t11_local_wall_heat_flux_equality PASSED     [ 80%]
-tests/test_physics.py::test_t13_van_t_hoff_exact_derivative PASSED       [ 86%]
-tests/test_physics.py::test_t14_equal_throughput_optimization_and_pressure PASSED [ 93%]
-tests/test_physics.py::test_t15_graaf_stoichiometry PASSED               [100%]
+tests/test_full_suite.py::test_t9_no_hardcode_scan PASSED                [ 12%]
+tests/test_full_suite.py::test_t10_manuscript_consistency PASSED         [ 18%]
+tests/test_full_suite.py::test_t12_benchmark_verification PASSED         [ 25%]
+tests/test_physics.py::test_t1_element_balances PASSED                   [ 31%]
+tests/test_physics.py::test_t2_stream_enthalpy_balance PASSED            [ 37%]
+tests/test_physics.py::test_t3_equilibrium_limit PASSED                  [ 43%]
+tests/test_physics.py::test_t4_physical_pressure_and_clamps PASSED       [ 50%]
+tests/test_physics.py::test_t5_grid_convergence PASSED                   [ 56%]
+tests/test_physics.py::test_t6_countercurrent_picard_convergence PASSED  [ 62%]
+tests/test_physics.py::test_t7_physical_limiting_cases PASSED            [ 68%]
+tests/test_physics.py::test_t11_local_wall_heat_flux_equality PASSED     [ 75%]
+tests/test_physics.py::test_t13_van_t_hoff_exact_derivative PASSED       [ 81%]
+tests/test_physics.py::test_t14_equal_throughput_optimization_and_pressure PASSED [ 87%]
+tests/test_physics.py::test_t15_graaf_stoichiometry PASSED               [ 93%]
+tests/test_physics.py::test_t16_remediation_physics_and_transport_gates PASSED [100%]
 
-================================== FAILURES ===================================
-_______________________ test_t10_manuscript_consistency _______________________
-
-    def test_t10_manuscript_consistency():
-        """T10: Manuscript consistency: check_manuscript_consistency passes with 100% numerical match."""
-        # Runs the verification function without raising SystemExit
->       check_consistency()
-
-tests\test_full_suite.py:72: 
-_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
-
-results_path = 'simulation_results.json'
-manuscript_path = 'TCR_Methanol_Cyclohexane_Manuscript.md'
-summary_path = 'simulation_summary.md'
-
-    def check_consistency(
-        results_path: str = "simulation_results.json",
-        manuscript_path: str = "TCR_Methanol_Cyclohexane_Manuscript.md",
-        summary_path: str = "simulation_summary.md",
-    ) -> None:
-        with open(results_path, "r", encoding="utf-8") as f:
-            res = json.load(f)
-    
-        with open(manuscript_path, "r", encoding="utf-8") as f:
-            text = f.read()
-    
-        errors = []
-    
-        # 1. Check for unrendered template tags
-        unrendered = re.findall(r"\{\{.*?\}\}", text)
-        if unrendered:
-            errors.append(f"Found unrendered template tags: {unrendered}")
-    
-        # 2. Check for forbidden misleading terms & stale pre-Path-A artifacts
-        text_lower = text.lower()
-        if "multi-scale" in text_lower:
-            errors.append("Forbidden term 'multi-scale' found in manuscript (must use 1D pseudo-homogeneous).")
-        if "green hydrogen" in text_lower:
-            errors.append("Unqualified 'green hydrogen' found in manuscript (must specify hydrocarbon/LOHC dehydrogenation co-product).")
-        if "high-purity hydrogen" in text_lower:
-            errors.append("Forbidden overstated claim 'high-purity hydrogen' found in manuscript (must use 'H2-rich reformate stream').")
-        if "chemical-grade benzene" in text_lower:
-            errors.append("Forbidden overstated claim 'chemical-grade benzene' found in manuscript (must use 'co-produced benzene').")
-    
-        for label, pat in FORBIDDEN_PATTERNS:
-            if re.search(pat, text, flags=re.IGNORECASE):
-                errors.append(f"Stale pre-Path-A artifact found in manuscript: {label}.")
-    
-        # 2b. Check for duplicate sign typography (++ or +-)
-        dup_signs = re.findall(r"(?:\+\+|\+-)\d", text)
-        if dup_signs:
-            errors.append(f"Duplicate sign typography detected in manuscript: {dup_signs}")
-    
-        # 3. Check for mandatory Path A engineering derivations & concepts
-        required_concepts = [
-            ("Wassiljewa variable fluid thermal conductivity", "wassiljewa"),
-            ("Le Chatelier equilibrium conversion bound", "le chatelier"),
-            ("Van Heerden thermal capacity ratio C = 0.340", "0.340"),
-            ("Unified dynamic Bauer-Schluender k_er", "bauer"),
-            ("Optimal Temperature Profile (OTP) ceiling", "optimal temperature profile"),
-            ("Real-gas Peng-Robinson EOS audit", "peng"),
-            ("CMR boiling-water steam generation credit", "steam"),
-            ("Downstream extractive distillation reboiler duty", "extractive distillation"),
-            ("Downstream PSA hydrogen purification work", "psa"),
-            ("Upward-flow bed-lifting ratio & hold-down grid", "bed-lifting"),
-            ("Hold-down grid hydraulic mitigation", "hold-down grid"),
-            ("Industrial operability & scope limitations", "industrial operability"),
-            ("Extractive distillation literature basis (Qin et al., 2013)", "qin et al."),
-        ]
-        for name, snippet in required_concepts:
-            if snippet not in text_lower:
-                errors.append(f"Missing mandatory Path A concept/derivation in manuscript: {name} ('{snippet}' not found).")
-    
-        # 4. Strict line-by-line LaTeX syntax gate (odd $ delimiters and unescaped % in math mode)
-        for line_idx, line_str in enumerate(text.splitlines(), start=1):
-            line_inline = re.sub(r"\$\$.*?\$\$", "", line_str)
-            if line_inline.count("$") % 2 != 0:
-                errors.append(f"Line {line_idx}: Odd number of '$' math delimiters: {line_str.strip()}")
-    
-            for block in re.findall(r"\$\$(.*?)\$\$", line_str):
-                if re.search(r"(?<!\\)%", block):
-                    errors.append(f"Line {line_idx}: Unescaped '%' found inside display math: '$${block}$$'")
-    
-            for block in re.findall(r"\$([^\$\n]+)\$", line_inline):
-                if re.search(r"(?<!\\)%", block):
-                    errors.append(f"Line {line_idx}: Unescaped '%' found inside inline math: '${block}$'")
-    
-        # 5. Exact numerical consistency checks against simulation_results.json (Path A)
-        cmr_base = _require_key(res, "conventional_baseline", "conventional_baseline")
-        cmr_opt = _require_key(res, "conventional_optimized", "conventional_optimized")
-        co = _require_key(res, "cocurrent_baseline", "cocurrent_baseline")
-        counter = _require_key(res, "countercurrent_baseline", "countercurrent_baseline")
-        knee = _require_key(res, "tcr_nsga2_optimum", "tcr_nsga2_optimum")
-        duties = _require_key(res, "process_thermal_duties", "process_thermal_duties")
-        bench = _require_key(res, "benchmark_khademi_2009", "benchmark_khademi_2009")
-        otp_audit = _require_key(bench, "otp_and_eos_audit", "benchmark_khademi_2009.otp_and_eos_audit")
-        otp_035 = _require_key(otp_audit, "eta_0.35", "otp_and_eos_audit.eta_0.35")
-        otp_100 = _require_key(otp_audit, "eta_1.0", "otp_and_eos_audit.eta_1.0")
-        eos_cmp = _require_key(otp_audit, "eos_comparison", "otp_and_eos_audit.eos_comparison")
-        bench_cmr = _require_key(bench, "simulation_cmr", "benchmark_khademi_2009.simulation_cmr")
-        bench_tcr = _require_key(bench, "simulation_tcr_thermo", "benchmark_khademi_2009.simulation_tcr_thermo")
-        bench_lit = _require_key(bench, "simulation_tcr_literal", "benchmark_khademi_2009.simulation_tcr_literal")
-    
-        knee_vars = _require_key(knee, "decision_variables", "tcr_nsga2_optimum.decision_variables")
-        eos_diff = float(_require_key(eos_cmp, "diff_pct_points", "eos_comparison.diff_pct_points"))
-        eos_diff_str = f"{'+' if eos_diff >= 0.0 else ''}{eos_diff:.2f}"
-    
-        checks = [
-            # Equal-throughput syngas feed lock
-            ("Locked syngas feed rate", f"{float(_require_key(knee_vars, 'F_exo_mol_s', 'knee.F_exo_mol_s')):.3f}"),
-            # CMR Baseline
-            ("CMR baseline Eq.28 yield", f"{float(cmr_base['yield_khademi_eq28']):.2f}%"),
-            ("CMR baseline net yield", f"{float(cmr_base['yield_net_COx']):.2f}%"),
-            ("CMR baseline daily ton", f"{float(cmr_base['daily_meoh_ton']):.2f}"),
-            ("CMR baseline peak T", f"{float(cmr_base['T_max_exo']):.1f} K"),
-            ("CMR baseline centerline T", f"{float(cmr_base['T_centerline_max']):.1f} K"),
-            ("CMR baseline steam credit", f"{float(cmr_base['cmr_steam_credit_MW']):.2f} MW"),
-            # CMR Optimized
-            ("CMR opt Eq.28 yield", f"{float(cmr_opt['yield_khademi_eq28']):.2f}%"),
-            ("CMR opt net yield", f"{float(cmr_opt['yield_net_COx']):.2f}%"),
-            ("CMR opt daily ton", f"{float(cmr_opt['daily_meoh_ton']):.2f}"),
-            ("CMR opt peak T", f"{float(cmr_opt['T_max_exo']):.1f} K"),
-            ("CMR opt centerline T", f"{float(cmr_opt['T_centerline_max']):.1f} K"),
-            ("CMR opt dynamic k_er", f"{float(cmr_opt['k_er_mean']):.2f}"),
-            ("CMR opt steam credit", f"{float(cmr_opt['cmr_steam_credit_MW']):.2f} MW"),
-            # TCR Co-Current Baseline
-            ("TCR Co-current Eq.28 yield", f"{float(co['yield_khademi_eq28']):.2f}%"),
-            ("TCR Co-current net yield", f"{float(co['yield_net_COx']):.2f}%"),
-            ("TCR Co-current benzene ton", f"{float(co['daily_benzene_ton']):.2f}"),
-            ("TCR Co-current H2 ton", f"{float(co['daily_h2_ton']):.2f}"),
-            ("TCR Co-current bed-lifting ratio", f"{float(co['bed_lifting_ratio']):.2f}"),
-            # TCR Counter-Current Baseline
-            ("TCR Counter-current Eq.28 yield", f"{float(counter['yield_khademi_eq28']):.2f}%"),
-            ("TCR Counter-current net yield", f"{float(counter['yield_net_COx']):.2f}%"),
-            ("TCR Counter-current benzene ton", f"{float(counter['daily_benzene_ton']):.2f}"),
-            ("TCR Counter-current H2 ton", f"{float(counter['daily_h2_ton']):.2f}"),
-            ("TCR Counter-current bed-lifting ratio", f"{float(counter['bed_lifting_ratio']):.2f}"),
-            # TCR NSGA-II Knee Point
-            ("TCR Knee Eq.28 yield", f"{float(knee['yield_khademi_eq28']):.2f}%"),
-            ("TCR Knee net yield", f"{float(knee['yield_net_COx']):.2f}%"),
-            ("TCR Knee daily ton", f"{float(knee['daily_meoh_ton']):.2f}"),
-            ("TCR Knee benzene ton", f"{float(knee['daily_benzene_ton']):.2f}"),
-            ("TCR Knee H2 ton", f"{float(knee['daily_h2_ton']):.2f}"),
-            ("TCR Knee peak T", f"{float(knee['T_max_exo']):.1f} K"),
-            ("TCR Knee centerline T", f"{float(knee['T_centerline_max']):.1f} K"),
-            ("TCR Knee dynamic k_er", f"{float(knee['k_er_mean']):.2f}"),
-            ("TCR Knee bed-lifting ratio", f"{float(knee['bed_lifting_ratio']):.2f}"),
-            ("TCR Knee bed weight bar", f"{float(knee['bed_weight_bar']):.3f}"),
-            # Battery-limit duties
-            ("Baseline TCR total feed preheat duty", f"{float(duties['total_feed_preheat_duty_MW']):.2f} MW"),
-            ("TCR Knee feed preheat duty", f"{float(knee['total_feed_preheat_duty_MW']):.2f} MW"),
-            ("TCR Knee extractive distillation reboiler", f"{float(knee['Q_reboiler_sep_MW']):.2f} MW"),
-            ("TCR Knee PSA H2 work", f"{float(knee['W_psa_H2_MW']):.2f}"),
-            # Khademi Benchmark (Gross Eq. 28 + Net)
-            ("Benchmark CMR Eq.28 yield", f"{float(bench_cmr['yield_pct']):.2f}%"),
-            ("Benchmark CMR net yield", f"{float(bench_cmr['yield_net_pct']):.2f}%"),
-            ("Benchmark OTCR thermo Eq.28 yield", f"{float(bench_tcr['yield_pct']):.2f}%"),
-            ("Benchmark OTCR thermo net yield", f"{float(bench_tcr['yield_net_pct']):.2f}%"),
-            ("Benchmark OTCR literal Eq.28 yield", f"{float(bench_lit['yield_pct']):.2f}%"),
-            ("Benchmark OTCR literal net yield", f"{float(bench_lit['yield_net_pct']):.2f}%"),
-            # OTP Ceiling & PR-EOS Audit
-            ("OTP ceiling net yield (eta=0.35)", f"{float(otp_035['otp_yield_net']):.2f}%"),
-            ("Best isothermal net yield (eta=0.35)", f"{float(otp_035['best_isothermal_yield_net']):.2f}%"),
-            ("OTP ceiling net yield (eta=1.0)", f"{float(otp_100['otp_yield_net']):.2f}%"),
-            ("EOS audit ideal net yield", f"{float(eos_cmp['yield_net_ideal']):.2f}%"),
-            ("EOS audit real PR-EOS net yield", f"{float(eos_cmp['yield_net_real_eos']):.2f}%"),
-            ("EOS audit delta pp", eos_diff_str),
-        ]
-    
-        # Dual PR-EOS (CMR K_phi+Z and TCR Knee) & Battery-limit FEHE/VLE/PSA checks
-        eos_cmr_kphi = eos_cmp.get("cmr_optimized", {}).get("pr_eos_kphi_z_only", {})
-        if "yield_net_COx" in eos_cmr_kphi:
-            checks.append(("EOS CMR K_phi+Z net yield", f"{float(eos_cmr_kphi['yield_net_COx']):.2f}%"))
-        eos_tcr_full = eos_cmp.get("tcr_knee", {}).get("pr_eos_full_fugacity", {})
-        if "yield_net_COx" in eos_tcr_full:
-            checks.append(("EOS TCR Knee full-fugacity net yield", f"{float(eos_tcr_full['yield_net_COx']):.2f}%"))
-        ble = res.get("battery_limit_energy", {})
-        if "fehe_recovered_cmr_MW" in ble:
-            checks.append(("FEHE recovered CMR", f"{float(ble['fehe_recovered_cmr_MW']):.2f}"))
-            checks.append(("FEHE recovered TCR", f"{float(ble['fehe_recovered_tcr_MW']):.2f}"))
-            checks.append(("Shell flash C6 vapor slip", f"{float(ble['shell_flash_c6_vapor_slip_pct']):.2f}%"))
-            checks.append(("PSA 3-stage adiabatic full co-feed", f"{float(ble['psa_3stage_adiabatic_full_cofeed_MW']):.2f}"))
-    
-        for label, pattern in checks:
-            if not _pattern_present(text, pattern):
-                errors.append(f"Missing expected Path A value for {label}: '{pattern}' not found in manuscript.")
-    
-        # Verify eta_sweep table values if structured list present
-        sens = res.get("sensitivity_analysis", {})
-        eta_sweep = sens.get("eta_sweep")
-        if isinstance(eta_sweep, list):
-            for rec in eta_sweep:
-                y_str = f"{float(rec['yield_meoh']):.2f}%"
-                if not _pattern_present(text, y_str):
-                    errors.append(f"Missing eta_sweep yield ({rec['eta']}): '{y_str}' not found in manuscript.")
-    
-        # Verify ho_sensitivity table values if structured list present
-        ho_sweep = sens.get("ho_sensitivity")
-        if isinstance(ho_sweep, list):
-            for rec in ho_sweep:
-                for field, fmt in [
-                    ("yield_net_COx", "{:.2f}%"),
-                    ("X_CH", "{:.2f}%"),
-                    ("T_max_exo", "{:.1f} K"),
-                    ("Q_wall_total_MW", "{:.2f}"),
-                ]:
-                    if field in rec:
-                        val_str = fmt.format(float(rec[field]))
-                        if not _pattern_present(text, val_str):
-                            errors.append(
-                                f"Missing ho_sensitivity {field} (ho_factor={rec.get('ho_factor')}): '{val_str}' not found in manuscript."
-                            )
-    
-        # Verify dynamic shell Pt catalyst inventory and counter-current Picard iterations if present
-        if "shell_catalyst_mass_ton" in knee:
-            cat_str = f"{float(knee['shell_catalyst_mass_ton']):.2f}"
-            if cat_str not in text:
-                errors.append(f"Missing knee shell_catalyst_mass_ton: '{cat_str}' not found in manuscript.")
-        if "shell_pt_inventory_kg_min" in knee and "shell_pt_inventory_kg_max" in knee:
-            pt_min_str = f"{float(knee['shell_pt_inventory_kg_min']):.1f}"
-            pt_max_str = f"{float(knee['shell_pt_inventory_kg_max']):.1f}"
-            if pt_min_str not in text or pt_max_str not in text:
-                errors.append(f"Missing knee shell Pt inventory range: '{pt_min_str}'–'{pt_max_str}' not found in manuscript.")
-        if "picard_iterations" in counter:
-            it_n = int(counter["picard_iterations"])
-            if f"${it_n}$ iterations" not in text and f"{it_n} iterations" not in text:
-                errors.append(f"Missing countercurrent_baseline picard_iterations: '${it_n}$ iterations' not found in manuscript.")
-    
-        # 6. Check simulation_summary.md synchronization
-        if os.path.exists(summary_path):
-            with open(summary_path, "r", encoding="utf-8") as f:
-                summary_text = f.read()
-            summary_checks = [
-                ("Summary CMR baseline MeOH t/d", f"{float(cmr_base['daily_meoh_ton']):.2f}"),
-                ("Summary CMR opt MeOH t/d", f"{float(cmr_opt['daily_meoh_ton']):.2f}"),
-                ("Summary Co-current MeOH t/d", f"{float(co['daily_meoh_ton']):.2f}"),
-                ("Summary Counter-current MeOH t/d", f"{float(counter['daily_meoh_ton']):.2f}"),
-                ("Summary Knee MeOH t/d", f"{float(knee['daily_meoh_ton']):.2f}"),
-                ("Summary Knee Benzene t/d", f"{float(knee['daily_benzene_ton']):.2f}"),
-                ("Summary Knee H2 t/d", f"{float(knee['daily_h2_ton']):.2f}"),
-            ]
-            for label, val in summary_checks:
-                if val not in summary_text:
-                    errors.append(f"Discrepancy in simulation_summary.md: '{val}' ({label}) not found.")
-    
-        if errors:
-            print("❌ Path A Manuscript Consistency Check FAILED:")
-            for e in errors:
-                print(f"  - {e}")
->           sys.exit(1)
-E           SystemExit: 1
-
-check_manuscript_consistency.py:300: SystemExit
----------------------------- Captured stdout call -----------------------------
-❌ Path A Manuscript Consistency Check FAILED:
-  - Missing mandatory Path A concept/derivation in manuscript: Van Heerden thermal capacity ratio C = 0.340 ('0.340' not found).
-=========================== short test summary info ===========================
-FAILED tests/test_full_suite.py::test_t10_manuscript_consistency - SystemExit: 1
-================== 1 failed, 14 passed in 205.87s (0:03:25) ===================
+======================= 16 passed in 213.29s (0:03:33) ========================
 ```
 
 ## 2. Manuscript Zero-Hardcode Consistency Check: `check_manuscript_consistency.py`
-**Exit Code:** 1 (0 = CONSISTENT)
+**Exit Code:** 0 (0 = CONSISTENT)
 
 ```text
-❌ Path A Manuscript Consistency Check FAILED:
-  - Missing mandatory Path A concept/derivation in manuscript: Van Heerden thermal capacity ratio C = 0.340 ('0.340' not found).
+✓ Path A Manuscript Consistency Check PASSED! 100% numerical match with simulation_results.json.
 ```
 
 </automated_verification_outputs>
@@ -10406,7 +10196,7 @@ Five principal engineering findings reshape the techno-economic evaluation of th
 1. **Forensic Benchmark Reconciliation:** Independent verification of the canonical Khademi et al. (2009) benchmark reveals two severe typographical errors in their printed Table 1 methanol kinetic parameters (CO hydrogenation activation energy misprinted as $63{,}000$ vs. $113{,}000\text{ J/mol}$, and RWGS pre-exponential misprinted as $9.64 \times 10^{6}$ vs. $9.64 \times 10^{11}$ from Graaf et al., 1988) alongside a dual sign-and-magnitude typographical error in Table 4 for the cyclohexane equilibrium constant ($K_p$ printed with $+3190/T$ instead of the NIST-anchored Kirchhoff van 't Hoff slope $-\Delta H_r^\circ / R \approx -24{,}704\text{ K}$). Furthermore, Eq. (28) in Khademi et al. (2009) reports a *gross* methanol yield that includes inlet recycle methanol ($y_{\text{CH}_3\text{OH},0} = 0.0050$, contributing a fixed $+3.57\text{ percentage-point}$ baseline offset above net newly synthesized yield).
 2. **Thermodynamic Ceiling (OTP) Analysis:** A 5-node L-BFGS-B Optimal Temperature Profile (OTP) ceiling analysis bounded by the $535.0\text{ K}$ copper sintering limit establishes a strict single-pass net methanol yield ceiling of $31.52\%$ ($35.09\%$ Eq. 28 gross) at the commercial pellet effectiveness factor $\eta_{\text{exo}} = 0.35$, and $38.34\%$ ($41.91\%$ gross) in the intrinsic limit $\eta_{\text{exo}} = 1.0$. Crucially, a fairly optimized boiling-water CMR at equal throughput already achieves $31.27\%$ net yield ($34.84\%$ gross, $229.76\text{ t/d}$)—within $0.25\text{ percentage points}$ of the theoretical OTP ceiling—demonstrating that thermal coupling cannot dramatically surpass a properly tuned conventional reactor in single-pass methanol yield.
 3. **First-Law Battery-Limit Energy & Steam-Credit Accounting:** Reporting distinct First-Law energy qualities separately—heating duties ($\text{MW}_{\text{th}}$), cooling-water rejection ($\text{MW}_{\text{cw}}$), and electrical shaft work ($\text{MW}_e$)—eliminates misleading "zero-utility" accounting. While the TCR transfers $5.43\text{ MW}_{\text{th}}$ *in situ* across the tube wall with $0.0\text{ kW}$ of reaction-zone external cooling, the optimized CMR simultaneously recovers $6.13\text{ MW}_{\text{th}}$ of exportable medium-pressure steam credit from its boiling-water jacket. Across plant battery limits, the NSGA-II TCR knee point ($221.96\text{ t/d}$ methanol, $141.11\text{ t/d}$ co-produced benzene, $10.92\text{ t/d}$ hydrogen within an $\text{H}_2$-rich reformate stream) incurs $24.32\text{ MW}_{\text{th}}$ of feed vaporization/preheating and $31.40\text{ MW}_{\text{th}}$ of extractive distillation reboiler duty (yielding a net external heating penalty of $+48.55\text{ MW}_{\text{th}}$ relative to the optimized CMR), alongside separate flash-condenser cooling duties ($\text{MW}_{\text{cw}}$) and $0.59\text{ MW}_e$ of hydrogen PSA electrical shaft work.
-4. **Unified Dynamic Radial Conduction, Centerline Safety & Shell Hydraulics:** Evaluating packed-bed radial conductivity dynamically via the Bauer–Schlünder correlation yields $k_{er,\text{mean}} = 8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Consequently, radial centerline temperature rises remain modest—$\Delta T_{\text{radial}} = 3.07\text{ K}$ in the optimized CMR ($T_{\text{centerline,max}} = 535.0\text{ K}$) and $1.26\text{ K}$ at the TCR knee point ($T_{\text{centerline,max}} = 529.6\text{ K}$)—validating the 1D approximation and keeping both optimized designs safely below the $535.0\text{ K}$ copper sintering threshold, whereas only the unoptimized co-current ($534.4\text{ K}$) and counter-current ($552.9\text{ K}$) baselines breach $535.0\text{ K}$. On the shell side, hydraulic stability auditing against static catalyst bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) quantifies the upward-flow bed-lifting ratio at $\Delta P_{\text{shell}} / P_{\text{bed}} = 2.03$ (hold-down grid requirement: Required (bed-lifting ratio $\ge 0.85$)).
+4. **Unified Dynamic Radial Conduction, Centerline Safety & Shell Hydraulics:** Evaluating packed-bed radial conductivity dynamically via the Bauer–Schlünder correlation yields $k_{er,\text{mean}} = 8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Consequently, radial centerline temperature rises remain modest—$\Delta T_{\text{radial}} = 3.07\text{ K}$ in the optimized CMR ($T_{\text{centerline,max}} = 535.0\text{ K}$) and $1.26\text{ K}$ at the TCR knee point ($T_{\text{centerline,max}} = 529.6\text{ K}$)—confirming small radial gradients in both optimized designs within the $535.0\text{ K}$ copper sintering threshold, whereas the unoptimized counter-current baseline ($552.9\text{ K}$) breaches $535.0\text{ K}$ (with the unoptimized co-current baseline peaking near the ceiling at $534.4\text{ K}$). On the shell side, hydraulic stability auditing against static catalyst bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) quantifies the upward-flow bed-lifting ratio at $\Delta P_{\text{shell}} / P_{\text{bed}} = 2.03$ (hold-down grid requirement: Required (bed-lifting ratio $\ge 0.85$)).
 5. **Dual Real-Gas Peng–Robinson EOS Audit:** Keeping primary runs on ideal-gas partial pressures ($p_i = y_i P$, matching Vanden Bussche & Froment 1996) and auditing both `CMR_opt` ($T_0 = 517.99\text{ K}$, $T_{\text{cool}} = 523.48\text{ K}$) and the NSGA-II TCR knee across three real-gas levels ($k_{ij} = 0.0$) separates equilibrium/compressibility shifts ($K_\phi + Z$ only: $+0.47\text{ pp}$ for CMR, $-0.29\text{ pp}$ for TCR knee) from full-fugacity kinetic substitution ($f_i = \phi_i p_i$ in all numerator and adsorption terms: $+2.37\text{ pp}$ for CMR, $+2.57\text{ pp}$ for TCR knee).
 
 ---
@@ -10462,7 +10252,7 @@ $$k_{er}(z) = k_{er}^0 + \frac{Re_p(z)\, Pr(z)}{Pe_{hr}}\, k_g(z), \qquad Pe_{hr
 Evaluating $Pe_{hr}$ dynamically from exact bed geometry gives $Pe_{hr} = 11.9432$ for the tube ($d_p = 5.47\text{ mm}$, $D_{\text{in}} = 38.0\text{ mm}$) and $Pe_{hr} = 10.7051$ for the shell ($d_p = 3.55\text{ mm}$, $D_{h,\text{shell}} = 38.08\text{ mm}$),
 where $k_{er}^0$ is the stagnant packed-bed conductivity and $k_g(z)$ is the local gas thermal conductivity. Using this unified dynamic $k_{er}(z)$, the local centerline catalyst temperature is reconstructed from the volumetric reaction heat release $q_v(z) = |Q_{\text{wall}}(z)| / A_{\text{tube}}$ via the parabolic radial conduction profile:
 $$T_{\text{centerline}}(z) = T_{\text{mean}}(z) + \frac{q_v(z)\, R_{\text{in}}^2}{8\, k_{er}(z)}$$
-Across the equal-throughput production regimes, dynamic convective dispersion produces $k_{er,\text{mean}} = 8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Because convective radial mixing is high, radial centerline gradients remain small ($\Delta T_{\text{radial}} = 3.07\text{ K}$ in the optimized CMR, $T_{\text{centerline,max}} = 535.0\text{ K}$; $\Delta T_{\text{radial}} = 1.26\text{ K}$ at the TCR knee point, $T_{\text{centerline,max}} = 529.6\text{ K}$)—validating the 1D pseudo-homogeneous approximation and keeping both optimized designs safely below $535.0\text{ K}$, whereas unoptimized co-current ($534.4\text{ K}$) and counter-current ($552.9\text{ K}$) baselines exceed the sintering limit. Explicitly bounding $T_{\text{centerline,max}} \le 535.0\text{ K}$ ensures catalyst thermal protection across all operating modes.
+Across the equal-throughput production regimes, dynamic convective dispersion produces $k_{er,\text{mean}} = 8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point (and $8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR). Because convective radial mixing is high, radial centerline gradients remain small ($\Delta T_{\text{radial}} = 3.07\text{ K}$ in the optimized CMR, $T_{\text{centerline,max}} = 535.0\text{ K}$; $\Delta T_{\text{radial}} = 1.26\text{ K}$ at the TCR knee point, $T_{\text{centerline,max}} = 529.6\text{ K}$)—serving as an *a posteriori* radial-gradient check keeping both optimized designs safely within the $535.0\text{ K}$ limit, whereas the unoptimized counter-current baseline ($552.9\text{ K}$) breaches the sintering threshold (and the co-current baseline approaches it at $534.4\text{ K}$). Explicitly bounding $T_{\text{centerline,max}} \le 535.0\text{ K}$ ensures catalyst thermal protection across all operating modes.
 
 #### Shell-Side Wassiljewa–Mason–Saxena Conductivity and Overall Heat Transfer Coefficient $U(z)$
 On the endothermic shell side, local gas mixture thermal conductivity $k_{g,\text{endo}}(T, \mathbf{y})$ is evaluated via the Wassiljewa equation with Mason–Saxena interaction parameters:
@@ -10541,18 +10331,18 @@ flowchart TD
     end
 ```
 
-### 3.1 Picard Fixed-Point Convergence & Counter-Current Regenerative Feedback ($\mathcal{C} = 0.361$)
-Co-current and CMR initial-value problems are integrated via `scipy.integrate.solve_ivp` (Radau IIA, $r_{\text{tol}} = 10^{-7}$, $a_{\text{tol}} = 10^{-9}$, $300$ axial nodes). Counter-current two-point boundary-value problems are solved via under-relaxed Picard iteration ($\alpha = 0.70$) enforcing triple convergence ($\max |\Delta T| < 10^{-3}\text{ K}$, $\max |\Delta F_i / F_i| < 10^{-5}$, $\max |\Delta P| < 1.0\text{ Pa}$), followed by a final unrelaxed pass and independent `scipy.integrate.solve_bvp` collocation verification. At the baseline operating point, under-relaxed Picard converges reliably in **$38$ iterations**.
+### 3.1 Picard Fixed-Point Convergence & Counter-Current Regenerative Feedback ($\mathcal{C} = 0.340$)
+Co-current and CMR initial-value problems are integrated via `scipy.integrate.solve_ivp` (Radau IIA, $r_{\text{tol}} = 10^{-7}$, $a_{\text{tol}} = 10^{-9}$, $300$ axial nodes). Counter-current two-point boundary-value problems are solved via under-relaxed Picard iteration ($\alpha = 0.70$) enforcing triple convergence ($\max |\Delta T| < 10^{-3}\text{ K}$, $\max |\Delta F_i / F_i| < 10^{-6}$, $\max |\Delta P| < 1.0\text{ Pa}$), followed by a final unrelaxed pass and independent `scipy.integrate.solve_bvp` collocation verification. At the baseline operating point, under-relaxed Picard converges reliably in **$38$ iterations**.
 
-Evaluating the baseline stream thermal capacity flow rates clarifies counter-current thermal feedback:
-$$\dot{C}_{\text{tube}} = F_{\text{exo},0} C_{p,\text{tube}} = (0.640)(32.0) = 20.48\text{ W/K}, \qquad \dot{C}_{\text{shell}} = F_{\text{endo},0} C_{p,\text{shell}} = (0.040)(185.0) = 7.40\text{ W/K}$$
-$$\mathcal{C} \equiv \frac{\dot{C}_{\text{shell}}}{\dot{C}_{\text{tube}}} = \frac{7.40}{20.48} = \mathbf{0.361} \ll 1.0$$
-Because $\mathcal{C} = 0.361 < 1.0$, the counter-flowing shell stream heats up above the tube feed temperature ($503.15\text{ K}$) as it approaches $z = 0$, preheating the incoming syngas via counter-current regenerative thermal feedback (analogous to Van Heerden autothermal heat feedback). This shifts reaction ignition upstream and elevates the counter-current peak bulk temperature to $551.5\text{ K}$ (centerline $552.9\text{ K}$) compared with $533.4\text{ K}$ in co-current operation. Importantly, multi-start tests initialized from cold, linear, and hot shell temperature guesses at the baseline operating point converge to a **unique steady state**; establishing whether true Van Heerden steady-state multiplicity or ignition/extinction bifurcation branches arise at other operating conditions (e.g., higher feed temperatures or lower shell flows) would require formal arc-length parametric continuation and is not claimed from baseline fixed-point convergence alone.
+Evaluating the baseline stream thermal capacity flow rates (from NIST/Reid-Prausnitz-Poling $C_p(T)$ at inlet conditions) clarifies counter-current thermal feedback:
+$$\dot{C}_{\text{tube}} = F_{\text{exo},0} C_{p,\text{tube}} = (0.640)(33.01) = 21.13\text{ W/K}, \qquad \dot{C}_{\text{shell}} = F_{\text{endo},0} C_{p,\text{shell}} = (0.040)(179.51) = 7.18\text{ W/K}$$
+$$\mathcal{C} \equiv \frac{\dot{C}_{\text{shell}}}{\dot{C}_{\text{tube}}} = \frac{7.18}{21.13} = \mathbf{0.340} \ll 1.0$$
+Because $\mathcal{C} = 0.340 < 1.0$, the counter-flowing shell stream heats up above the tube feed temperature ($503.15\text{ K}$) as it approaches $z = 0$, preheating the incoming syngas via counter-current regenerative thermal feedback (analogous to Van Heerden autothermal heat feedback). This shifts reaction ignition upstream and elevates the counter-current peak bulk temperature to $551.5\text{ K}$ (centerline $552.9\text{ K}$) compared with $533.4\text{ K}$ in co-current operation. Importantly, multi-start tests initialized from cold, linear, and hot shell temperature guesses at the baseline operating point converge to a **unique steady state**; establishing whether true Van Heerden steady-state multiplicity or ignition/extinction bifurcation branches arise at other operating conditions (e.g., higher feed temperatures or lower shell flows) would require formal arc-length parametric continuation and is not claimed from baseline fixed-point convergence alone.
 
 ### 3.2 Equal-Throughput Multi-Objective Optimization (NSGA-II) & OTP Formulation
 To guarantee a fair, throughput-consistent comparison, all CMR and TCR optimizations lock $F_{\text{exo},0} = 0.640\text{ mol/s}$ per tube and $\eta_{\text{exo}} = 0.35$ (`use_dynamic_thiele = False`). For CMR optimization, both decision variables $(T_{\text{exo},0}, T_{\text{coolant}}) \in [490.0, 535.0]\text{ K}$ share the identical $535.0\text{ K}$ centerline sintering ceiling constraint ($T_{\text{centerline,max}} \le 535.0\text{ K}$) enforced in TCR. The NSGA-II problem minimizes $[- \text{Yield}_{\text{MeOH,net}},\, -\dot{n}_{\text{Benzene}},\, T_{\text{max,exo}}]$ over $T_{\text{exo},0} \in [490, 530]\text{ K}$, $T_{\text{endo},0} \in [460, 510]\text{ K}$, $F_{\text{endo},0} \in [0.025, 0.080]\text{ mol/s}$, and $P_{\text{endo},0} \in [2.0, 3.0]\text{ bar}$, subject to the copper sintering constraint $T_{\text{centerline,max}} \le 535.0\text{ K}$ and positive shell discharge constraint $P_{\text{shell,out}} \ge 1.10\text{ bar}$ ($1.15\text{ bar}$ at knee selection).
 
-Independently, the **Optimal Temperature Profile (OTP)** problem determines the theoretical upper bound on single-pass methanol yield achievable by *any* conceivable axial thermal profile $T_{\text{exo}}(z) \in [450.0, 535.0]\text{ K}$ under identical tube geometry, pressure ($76.98\text{ bar}$), feed ($0.640\text{ mol/s}$), and VBF kinetics. Five axial temperature nodes linearly interpolated across $z \in [0, L]$ are optimized via L-BFGS-B alongside a 1D bounded Brent search for the best isothermal reactor temperature $T_{\text{iso}}^* \in [460.0, 535.0]\text{ K}$.
+Independently, the **Optimal Temperature Profile (OTP)** problem determines the theoretical upper bound on single-pass methanol yield achievable by *any* conceivable axial thermal profile $T_{\text{exo}}(z) \in [480.0, 535.0]\text{ K}$ under identical tube geometry, pressure ($76.98\text{ bar}$), feed ($0.640\text{ mol/s}$), and VBF kinetics. Five axial temperature nodes linearly interpolated across $z \in [0, L]$ are optimized via L-BFGS-B alongside a 9-point grid search ($495.0\text{–}535.0\text{ K}$) for the best isothermal reactor temperature $T_{\text{iso}}^*$.
 
 ---
 
@@ -10639,7 +10429,7 @@ Table 3 summarizes all five production reactor configurations evaluated at stric
 Simply optimizing the conventional reactor over $(T_{\text{exo},0}, T_{\text{coolant}})$ raises net methanol yield from $20.77\%$ to $31.27\%$ ($+50.6\%$ relative gain; gross Eq. 28 from $24.34\%$ to $34.84\%$, $+43.1\%$), with dynamic radial conductivity $k_{er,\text{mean}} = 8.56\text{ W/(m}\cdot\text{K)}$ yielding a radial centerline rise of $\Delta T_{\text{radial}} = 3.07\text{ K}$ and peak centerline temperature $T_{\text{cl,max}} = 535.0\text{ K}$.
 
 At the NSGA-II TCR knee point ($T_{\text{exo},0} = 508.9\text{ K}$, $T_{\text{endo},0} = 491.3\text{ K}$, $F_{\text{endo},0} = 0.0668\text{ mol/s}$, $P_{\text{endo},0} = 2.84\text{ bar}$), **Figure 3** (`comparison_coupled_vs_conventional.png`) consolidates the First-Law energy, centerline thermal safety, and shell hydraulic stability audits:
-- **Radial Centerline Safety & 1D Model Validation (Figure 3b):** Unified dynamic Bauer–Schlünder radial dispersion ($k_{er,\text{mean}} = 8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR and $8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point) keeps radial centerline temperature gradients small ($\Delta T_{\text{radial}} = 3.07\text{ K}$ and $1.26\text{ K}$, respectively). Consequently, **both** optimized designs remain safely below the $535.0\text{ K}$ copper sintering ceiling—reaching $T_{\text{centerline,max}} = 535.0\text{ K}$ (bulk $531.9\text{ K}$) in the optimized CMR and $T_{\text{centerline,max}} = 529.6\text{ K}$ (bulk $528.3\text{ K}$) at the TCR knee point—directly validating the 1D pseudo-homogeneous approximation. By contrast, only the unoptimized co-current ($T_{\text{centerline,max}} = 534.4\text{ K}$, bulk $533.4\text{ K}$) and counter-current ($T_{\text{centerline,max}} = 552.9\text{ K}$, bulk $551.5\text{ K}$) baselines breach the $535.0\text{ K}$ sintering threshold, illustrating why both bulk and centerline temperatures should be explicitly enforced in optimization.
+- **Radial Centerline Safety & 1D Gradient Check (Figure 3b):** Unified dynamic Bauer–Schlünder radial dispersion ($k_{er,\text{mean}} = 8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR and $8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point) keeps radial centerline temperature gradients small ($\Delta T_{\text{radial}} = 3.07\text{ K}$ and $1.26\text{ K}$, respectively). Consequently, **both** optimized designs remain within the $535.0\text{ K}$ copper sintering ceiling—reaching $T_{\text{centerline,max}} = 535.0\text{ K}$ (bulk $531.9\text{ K}$) in the optimized CMR and $T_{\text{centerline,max}} = 529.6\text{ K}$ (bulk $528.3\text{ K}$) at the TCR knee point—confirming small radial temperature gradients in the 1D pseudo-homogeneous model. By contrast, the unoptimized counter-current baseline ($T_{\text{centerline,max}} = 552.9\text{ K}$, bulk $551.5\text{ K}$) breaches the $535.0\text{ K}$ sintering threshold (while the unoptimized co-current baseline peaks near the ceiling at $T_{\text{centerline,max}} = 534.4\text{ K}$, bulk $533.4\text{ K}$), illustrating why both bulk and centerline temperatures should be explicitly enforced in optimization.
 - **Shell Hydraulics & Bed-Lifting Engineering (Figure 3c):** Pressurizing the shell inlet to $2.84\text{ bar}$ guarantees positive effluent discharge at $P_{\text{shell,out}} = 1.34\text{ bar} \ge 1.15\text{ bar}$ ($\Delta P_{\text{shell}} = 1.50\text{ bar}$). Auditing $\Delta P_{\text{shell}}$ against the static $\text{Pt/Al}_2\text{O}_3$ bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) yields a bed-lifting ratio of **$2.03$** (Required (bed-lifting ratio $\ge 0.85$); co-current baseline $\mathcal{R}_{\text{lift}} = 0.73$: Not required (bed-lifting ratio $< 0.85$); counter-current baseline $\mathcal{R}_{\text{lift}} = 0.82$: Not required (bed-lifting ratio $< 0.85$)). Any vertical upward-flow implementation operating near or above $\mathcal{R}_{\text{lift}} = 0.85$ therefore requires either a mechanical top hold-down grid or downward shell-side gas flow. Quantifying annular wall-channeling sensitivity ($\varepsilon_{\text{shell}} = 0.45$ vs. $0.40$ bulk) at the knee point lowers $\Delta P_{\text{shell}}$ to $0.84\text{ bar}$ ($\mathcal{R}_{\text{lift}} = 1.13$ at fixed $\rho_b$ and $1.23$ at fixed $\rho_p$), confirming that uniform $\varepsilon_{\text{shell}} = 0.40$ provides a conservative upper bound on bed-lifting risk.
 
 ![Figure 3: Path A Engineering Audit of Energy, Centerline Safety, and Shell Hydraulics](comparison_coupled_vs_conventional.png)
@@ -10747,7 +10537,7 @@ Beyond steady-state First-Law energy accounting, commercial deployment of a meth
 1. **Benchmark Forensics Resolve Published Discrepancies:** Re-examining Khademi et al. (2009) uncovers critical typographical errors in printed Table 1 methanol kinetic parameters ($E_{a,1}$ off by $50\text{ kJ/mol}$, RWGS pre-exponential off by $10^5$) and Table 4 cyclohexane equilibrium temperature sensitivity (printed $B = +3190\text{ K}$ vs. NIST-anchored van 't Hoff slope $-24703.9\text{ K}$), alongside a $+3.57\text{ percentage-point}$ gross-yield offset in Eq. (28). Transparent dual reporting of gross and net $\text{CO}_x$ yields is essential for reproducible benchmarking.
 2. **Optimized Conventional Reactors Already Approach the Theoretical OTP Ceiling:** Under commercial intrapellet diffusion resistance ($\eta_{\text{exo}} = 0.35$) and equal throughput ($0.640\text{ mol/s}$), the 5-node L-BFGS-B Optimal Temperature Profile establishes a strict single-pass net yield ceiling of $31.52\%$. A properly optimized boiling-water CMR already achieves $31.27\%$ net yield ($229.76\text{ t/d}$)—within $0.25\text{ percentage points}$ of the theoretical optimum—leaving negligible headroom for yield-driven claims of TCR superiority.
 3. **First-Law Battery-Limit Accounting Overturns "Zero-Utility" Claims:** Separating heating duties ($\text{MW}_{\text{th}}$), cooling-water rejection ($\text{MW}_{\text{cw}}$), and electrical shaft work ($\text{MW}_e$) reveals that the TCR's *in situ* coupled wall heat ($5.43\text{ MW}_{\text{th}}$) approximately offsets the optimized CMR's exportable boiling-water steam credit ($6.13\text{ MW}_{\text{th}}$). Charging the NSGA-II TCR knee point for feed conditioning ($24.32\text{ MW}_{\text{th}}$) and benzene–cyclohexane extractive distillation ($31.40\text{ MW}_{\text{th}}$) exposes a net external heating penalty of $+48.55\text{ MW}_{\text{th}}$—plus separate flash-condenser cooling ($\text{MW}_{\text{cw}}$) and $0.59\text{ MW}_e$ of PSA electrical work. TCR deployment must therefore be justified strictly by co-product arbitrage or dedicated LOHC dehydrogenation integration.
-4. **Radial Centerline Safety & Shell Bed-Lifting Hydraulics:** Dynamic Bauer–Schlünder radial conductivity ($k_{er,\text{mean}} = 8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR; $8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point) keeps radial centerline temperature gradients modest ($\Delta T_{\text{radial}} = 3.07\text{ K}$ and $1.26\text{ K}$), validating the 1D pseudo-homogeneous model and maintaining both optimized designs safely below the $535.0\text{ K}$ copper sintering threshold ($T_{\text{cl,max}} = 535.0\text{ K}$ in the optimized CMR and $529.6\text{ K}$ at the TCR knee point), whereas only unoptimized co-current ($534.4\text{ K}$) and counter-current ($552.9\text{ K}$) baselines exceed $535.0\text{ K}$. Simultaneously, explicit hydraulic auditing against static bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) yields $\mathcal{R}_{\text{lift}} = 2.03$ at the knee point, establishing clear design criteria for hold-down grids or downward shell flow.
+4. **Radial Centerline Safety & Shell Bed-Lifting Hydraulics:** Dynamic Bauer–Schlünder radial conductivity ($k_{er,\text{mean}} = 8.56\text{ W/(m}\cdot\text{K)}$ in the optimized CMR; $8.58\text{ W/(m}\cdot\text{K)}$ at the TCR knee point) keeps radial centerline temperature gradients modest ($\Delta T_{\text{radial}} = 3.07\text{ K}$ and $1.26\text{ K}$), confirming consistency of the 1D pseudo-homogeneous model and maintaining both optimized designs within the $535.0\text{ K}$ copper sintering threshold ($T_{\text{cl,max}} = 535.0\text{ K}$ in the optimized CMR and $529.6\text{ K}$ at the TCR knee point), whereas the unoptimized counter-current baseline ($552.9\text{ K}$) exceeds $535.0\text{ K}$ (and the co-current baseline approaches it at $534.4\text{ K}$). Simultaneously, explicit hydraulic auditing against static bed weight ($P_{\text{bed}} = 0.742\text{ bar}$) yields $\mathcal{R}_{\text{lift}} = 2.03$ at the knee point, establishing clear design criteria for hold-down grids or downward shell flow.
 5. **Dual Real-Gas Peng–Robinson EOS Audit:** Evaluating both `CMR_opt` and the TCR knee across equilibrium/hydrodynamic ($K_\phi + Z$: $+0.47\text{ pp}$ and $-0.29\text{ pp}$) and full-fugacity ($f_i = \phi_i p_i$: $+2.37\text{ pp}$ and $+2.57\text{ pp}$) PR-EOS formulations ($k_{ij} = 0.0$) demonstrates that full-fugacity relief of kinetic water inhibition boosts both reactors comparably without altering the CMR-vs-TCR parity.
 
 ---

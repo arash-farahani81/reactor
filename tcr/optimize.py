@@ -487,7 +487,8 @@ def run_nsga2_tcr(cfg: AppConfig, mode: str = "cocurrent",
     else:  # countercurrent
         sol_fast = SolverConfig(
             z_points=80, rtol=1e-4, atol=1e-6,
-            picard_max_iter=40, picard_tol_T=1e-2, picard_tol_F=1e-4, picard_alpha=0.55
+            picard_max_iter=80, picard_tol_T=1e-2, picard_tol_F=1e-4, picard_alpha=0.60,
+            picard_tol_P=5.0,
         )
         pop_size = getattr(cfg.optimization, 'pop_size_counter', 16)
         n_gen = getattr(cfg.optimization, 'n_gen_counter', 10)

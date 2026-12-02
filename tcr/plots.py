@@ -690,8 +690,8 @@ def plot_comparison_coupled_vs_conventional(
     if names_b:
         x_b = np.arange(len(names_b))
         w = 0.36
-        bulk_colors = [PALETTE["crimson"] if v > 535.05 else PALETTE["blue"] for v in t_bulk_list]
-        cl_colors = [PALETTE["crimson"] if v > 535.05 else PALETTE["amber"] for v in t_cl_list]
+        bulk_colors = [PALETTE["crimson"] if v > 535.0 else PALETTE["blue"] for v in t_bulk_list]
+        cl_colors = [PALETTE["crimson"] if v > 535.0 else PALETTE["amber"] for v in t_cl_list]
         b_bulk = ax2.bar(x_b - w / 2.0, t_bulk_list, width=w, color=bulk_colors, edgecolor="#222222", lw=0.8, zorder=3)
         b_cl = ax2.bar(x_b + w / 2.0, t_cl_list, width=w, color=cl_colors, edgecolor="#222222", lw=0.8, zorder=3)
         ax2.axhline(535.0, color=PALETTE["crimson"], ls="--", lw=1.4, zorder=1)
@@ -713,8 +713,8 @@ def plot_comparison_coupled_vs_conventional(
 
         label_bbox = dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.90)
         for bar, val in zip(b_bulk, t_bulk_list):
-            col_txt = PALETTE["crimson"] if val > 535.05 else "#222222"
-            fw_txt = "bold" if val > 535.05 else "normal"
+            col_txt = PALETTE["crimson"] if val > 535.0 else "#222222"
+            fw_txt = "bold" if val > 535.0 else "normal"
             ax2.text(
                 bar.get_x() + bar.get_width() / 2.0,
                 val + 0.9,
@@ -729,7 +729,7 @@ def plot_comparison_coupled_vs_conventional(
                 zorder=6,
             )
         for bar, val in zip(b_cl, t_cl_list):
-            col_txt = PALETTE["crimson"] if val > 535.05 else "#222222"
+            col_txt = PALETTE["crimson"] if val > 535.0 else "#222222"
             ax2.text(
                 bar.get_x() + bar.get_width() / 2.0,
                 val + 0.9,
