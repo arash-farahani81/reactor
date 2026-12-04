@@ -12,31 +12,34 @@ class ReactorGeometry:
         self.L = float(cfg.L)
         self.D_in = float(cfg.D_in)
         self.D_out = float(cfg.D_out)
-        self.D_shell_eff = float(cfg.D_shell_eff)
         self.N_tubes = int(cfg.N_tubes)
         self.Kw = float(cfg.Kw)
+
+        # Single-source triangular-pitch unit-cell relationship:
+        # D_shell_eff = p_t * sqrt(2*sqrt(3)/pi).
+        # Whenever D_shell_eff is provided (or updated), it is authoritative and p_t is derived from it;
+        # only fall back to p_t when D_shell_eff is None.
+        tri_factor = float(np.sqrt(2.0 * np.sqrt(3.0) / np.pi))
+        if getattr(cfg, 'D_shell_eff', None) is not None and cfg.D_shell_eff is not None:
+            self.D_shell_eff = float(cfg.D_shell_eff)
+            self.p_pitch = float(self.D_shell_eff / tri_factor)
+        elif getattr(cfg, 'p_t', None) is not None and cfg.p_t is not None:
+            self.p_pitch = float(cfg.p_t)
+            self.D_shell_eff = float(self.p_pitch * tri_factor)
+        else:
+            raise ValueError("Either D_shell_eff or p_t must be provided in GeometryConfig.")
+        self.p_t = self.p_pitch
+        self.pitch_ratio = float(self.p_pitch / self.D_out)
 
         # Radii (m)
         self.R_in = float(self.D_in / 2.0)
         self.R_out = float(self.D_out / 2.0)
 
         # Single cross-sectional flow areas per tube (strictly self-consistent)
-        self.A_tube = (np.pi / 4.0) * (self.D_in ** 2)
-
-        # Bundle pitch and shell cross-sectional areas via Triangular Tube Pitch Unit-Cell Method:
-        # For unbaffled axial packed-bed shell reactors (Khademi et al., 2009 Fig. 1):
-        # Unit-cell area: A_cell = (sqrt(3)/2) * p_t^2
-        # Equivalent circular cell diameter: D_shell_eff = p_t * sqrt(2*sqrt(3)/pi)
-        # Inverting: p_t = D_shell_eff * sqrt(pi / (2*sqrt(3))) ~ 0.05523 m (pt/D_out = 1.315, within TEMA 1.25-1.33)
-        if getattr(cfg, 'p_t', None) is not None and cfg.p_t is not None:
-            self.p_pitch = float(cfg.p_t)
-        else:
-            self.p_pitch = float(np.sqrt(np.pi / (2.0 * np.sqrt(3.0))) * self.D_shell_eff)
-        self.p_t = self.p_pitch
-        self.pitch_ratio = float(self.p_pitch / self.D_out)
+        self.A_tube = float((np.pi / 4.0) * (self.D_in ** 2))
 
         # Unit-cell cross-sectional area and net shell flow area per tube:
-        # A_cell = (sqrt(3)/2) * p_t^2
+        # A_cell = (sqrt(3)/2) * p_t^2 == (pi/4) * D_shell_eff^2
         # A_shell = A_cell - (pi/4) * D_out^2 == (pi/4) * (D_shell_eff^2 - D_out^2)
         self.A_cell = float((np.sqrt(3.0) / 2.0) * (self.p_pitch ** 2))
         self.A_shell = float(self.A_cell - (np.pi / 4.0) * (self.D_out ** 2))

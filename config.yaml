@@ -28,9 +28,9 @@ geometry:
     unit: "m"
     source: "Khademi et al. (2009), Table 7 (tube outer diameter)"
   p_t:
-    value: 0.05523
+    value: 0.05523414
     unit: "m"
-    source: "Triangular pitch unit-cell method (pt/D_out = 1.315, Khademi et al. 2009 Fig. 1)"
+    source: "Triangular pitch unit-cell method (D_shell_eff / sqrt(2*sqrt(3)/pi), pt/D_out = 1.315, Khademi et al. 2009 Fig. 1)"
   D_shell_eff:
     value: 0.058
     unit: "m"

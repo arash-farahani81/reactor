@@ -618,13 +618,14 @@ def test_t17_transport_and_asme(cfg, geom):
 
 def test_t18_nist_ch_entropy():
     """
-    T18: Verify NIST S_298 DELTA_S_R_298['ch'] == 362.96 J/(mol*K) and Kp_ch(500 K) == 5.281e-3 bar^3.
+    T18: Verify NIST S_298 DELTA_S_R_298['ch'] == 362.96 J/(mol*K) and Kp_ch(500 K) == 5.749e-3 bar^3
+    using NIST-aligned C6H12 and C6H6 Cp(T) polynomials.
     """
     from tcr.thermo import DELTA_S_R_298, calc_kp
 
     assert abs(DELTA_S_R_298["ch"] - 362.96) < 0.05
     kp_500 = calc_kp("ch", 500.0)
-    assert abs(kp_500 - 5.281e-3) / 5.281e-3 < 0.01
+    assert abs(kp_500 - 5.749e-3) / 5.749e-3 < 0.01
 
 
 def test_t19_second_law_radial_sign(cfg, geom):
@@ -671,6 +672,166 @@ def test_t19_second_law_radial_sign(cfg, geom):
         cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
     )
     assert "T_radial_max" in m and m["T_radial_max"] >= m["T_centerline_max"]
+
+
+def test_t20_geometry_ssot_and_annular_conduction(cfg, geom):
+    """
+    T20: Verify single-source geometry parity (GeometryConfig.A_shell == ReactorGeometry.A_shell),
+    consistent updates when D_shell_eff changes, exact annular conduction length L_eff_0,
+    and calc_hw_shell using Dh_shell_annular + Wilke viscosity.
+    """
+    from tcr.config import GeometryConfig
+    from tcr.transport import calc_hw_shell, calc_shell_mu_wilke, calc_pe_hr_bauer_schlunder
+
+    rel_diff = abs(cfg.geometry.A_shell - geom.A_shell) / geom.A_shell
+    assert rel_diff < 1e-12, f"A_shell mismatch: rel_diff={rel_diff}"
+    assert abs(geom.Dh_shell_annular - (geom.D_shell_eff - geom.D_out)) < 1e-12
+    assert abs(geom.Dh_shell_annular - 0.016) < 1e-12
+
+    # Updating D_shell_eff must update p_t, A_shell, Dh_shell_unit_cell, Dh_shell_annular, D_shell_vessel consistently
+    g_mod_cfg = GeometryConfig(
+        N_tubes=cfg.geometry.N_tubes,
+        D_in=cfg.geometry.D_in,
+        D_out=cfg.geometry.D_out,
+        L=cfg.geometry.L,
+        Kw=cfg.geometry.Kw,
+        D_shell_eff=0.064,
+    )
+    g_mod = ReactorGeometry(g_mod_cfg)
+    tri_factor = np.sqrt(2.0 * np.sqrt(3.0) / np.pi)
+    expected_pt = 0.064 / tri_factor
+    expected_Ashell = (np.pi / 4.0) * (0.064**2 - cfg.geometry.D_out**2)
+    assert abs(g_mod_cfg.p_t - expected_pt) < 1e-12
+    assert abs(g_mod.p_pitch - expected_pt) < 1e-12
+    assert abs(g_mod_cfg.A_shell - expected_Ashell) < 1e-12
+    assert abs(g_mod.A_shell - expected_Ashell) < 1e-12
+    assert abs(g_mod.Dh_shell_annular - (0.064 - cfg.geometry.D_out)) < 1e-12
+    assert g_mod.D_shell_vessel > geom.D_shell_vessel
+
+    # Verify Wilke mixture viscosity for 90% Ar at 423 K (~2.4-2.9e-5 Pa*s, NOT constant 1.2e-5)
+    y_ar90 = np.array([0.095, 0.005, 0.0, 0.90])
+    mu_ar90 = calc_shell_mu_wilke(423.0, y_ar90, SPECIES_SHELL)
+    assert 2.4e-5 <= mu_ar90 <= 2.95e-5, f"Unexpected Wilke viscosity for 90% Ar at 423 K: {mu_ar90}"
+
+    # Verify calc_hw_shell uses Dh_shell_annular, Wilke viscosity, and exact L_eff_0 = 2.6368e-3 m (< 1e-5)
+    det = calc_hw_shell(
+        423.0, 1.01325e5, y_ar90 * 0.50, SPECIES_SHELL,
+        geom, cfg.cat_shell, cfg.transport, return_details=True
+    )
+    expected_pe_ann = calc_pe_hr_bauer_schlunder(cfg.cat_shell.dp, geom.Dh_shell_annular)
+    assert abs(det["Pe_hr"] - expected_pe_ann) < 1e-9
+    assert abs(det["mu_endo"] - mu_ar90) < 1e-12
+    assert abs(det["L_eff_0"] - 2.6368e-3) < 1e-5, f"Expected L_eff_0 ~ 2.6368e-3, got {det['L_eff_0']}"
+    assert det["L_eff_ann"] > det["L_eff_0"]
+
+
+def test_t21_pr_eos_stability_and_departures():
+    """
+    T21: Verify PR EOS zero/empty guards, Gibbs-minimizing cubic root selection,
+    exact PR departure enthalpy/Cp & Euler identity, Mason-Saxena 1.065 factor,
+    and strict unknown-species error in Wassiljewa shell conductivity.
+    """
+    from tcr.thermo import (
+        calc_pr_eos, _solve_cubic_pr, _pr_residual_gibbs_dimless,
+        calc_pr_departure_thermo
+    )
+    from tcr.transport import calc_kg_endo_wassiljewa, SHELL_TRANSPORT_PROPS
+
+    y_tube = np.array([0.50, 0.22, 0.20, 0.02, 0.02, 0.02, 0.02])
+    # P <= 0 and zero-sum y guards
+    Z0, phi0 = calc_pr_eos(520.0, 0.0, y_tube, SPECIES_TUBE)
+    assert Z0 == 1.0
+    assert all(abs(v - 1.0) < 1e-12 for v in phi0.values())
+
+    Z_empty, phi_empty = calc_pr_eos(520.0, 76.98e5, np.zeros(len(SPECIES_TUBE)), SPECIES_TUBE, P_unit="Pa")
+    assert Z_empty == 1.0
+    assert all(abs(v - 1.0) < 1e-12 for v in phi_empty.values())
+
+    # Gibbs-minimizing root selection when 3 real roots > B exist:
+    # (a) vapor-stable point (A=0.15, B=0.02) picks upper vapor root 0.8565
+    # (b) liquid-stable point (A=0.22, B=0.02) picks lower Gibbs-stable root 0.0259
+    for A_sub, B_sub, exp_low in [(0.15, 0.02, False), (0.22, 0.02, True)]:
+        Z_stable = _solve_cubic_pr(A_sub, B_sub, phase='gas')
+        c2 = -(1.0 - B_sub)
+        c1 = A_sub - 2.0 * B_sub - 3.0 * B_sub**2
+        c0 = -(A_sub * B_sub - B_sub**2 - B_sub**3)
+        roots = np.roots([1.0, c2, c1, c0])
+        real_pos = sorted([float(r.real) for r in roots if abs(r.imag) < 1e-9 and r.real > B_sub])
+        assert len(real_pos) == 3
+        g_vals = [_pr_residual_gibbs_dimless(z, A_sub, B_sub) for z in real_pos]
+        assert abs(_pr_residual_gibbs_dimless(Z_stable, A_sub, B_sub) - min(g_vals)) < 1e-12
+        if exp_low:
+            assert abs(Z_stable - real_pos[0]) < 1e-9
+        else:
+            assert abs(Z_stable - real_pos[-1]) < 1e-9
+
+    # Exact PR departure enthalpy, Cp_dep, and Euler identity at 520 K, 76.98 bar
+    H_dep, Cp_dep, H_bar_dep, Z_hi, phi_hi = calc_pr_departure_thermo(520.0, 76.98e5, y_tube, SPECIES_TUBE)
+    assert abs(Cp_dep) > 0.1
+    assert np.isfinite(H_dep) and H_dep < 0.0
+    euler_rhs = float(np.sum(y_tube * H_bar_dep))
+    assert abs(H_dep - euler_rhs) < 1e-6 * (1.0 + abs(H_dep))
+    assert set(phi_hi.keys()).issuperset(set(SPECIES_TUBE)) and abs(Z_hi - 1.0) > 1e-3
+
+    # Verify Mason-Saxena 1.065 factor active in calc_kg_endo_wassiljewa & unknown species error
+    y_bin = [0.5, 0.5]
+    sp_bin = ["C6H12", "H2"]
+    k_ms = calc_kg_endo_wassiljewa(500.0, y_bin, sp_bin)
+    # Manually compute without 1.065 factor to confirm difference
+    p1, p2 = SHELL_TRANSPORT_PROPS["C6H12"], SHELL_TRANSPORT_PROPS["H2"]
+    phi_12_no1065 = ((1.0 + np.sqrt(p1["mu500"] / p2["mu500"]) * (p2["mw"] / p1["mw"])**0.25)**2) / np.sqrt(8.0 * (1.0 + p1["mw"] / p2["mw"]))
+    phi_21_no1065 = ((1.0 + np.sqrt(p2["mu500"] / p1["mu500"]) * (p1["mw"] / p2["mw"])**0.25)**2) / np.sqrt(8.0 * (1.0 + p2["mw"] / p1["mw"]))
+    k_no1065 = 0.5 * p1["k500"] / (0.5 + 0.5 * phi_12_no1065) + 0.5 * p2["k500"] / (0.5 * phi_21_no1065 + 0.5)
+    assert k_ms < k_no1065 and abs(k_ms - k_no1065) / k_no1065 > 0.02
+
+    with pytest.raises((ValueError, KeyError)):
+        calc_kg_endo_wassiljewa(500.0, [0.5, 0.5], ["C6H12", "UNKNOWN_SPECIES"])
+
+
+def test_t22_nist_cp_c6_kirchhoff():
+    """
+    T22: Verify refitted C6H12 and C6H6 ideal-gas Cp polynomials match NIST WebBook anchors
+    within < 0.5% across 298.15-600 K, and exact Kirchhoff consistency across 300-650 K.
+    """
+    from tcr.thermo import calc_kp
+
+    nist_c6h12 = {298.15: 106.3, 400.0: 149.9, 500.0: 189.9, 600.0: 225.2}
+    nist_c6h6 = {298.15: 82.4, 400.0: 112.0, 500.0: 137.2, 600.0: 158.4}
+    for T_ref, cp_nist in nist_c6h12.items():
+        rel_err = abs(calc_cp_species("C6H12", T_ref) - cp_nist) / cp_nist
+        assert rel_err < 0.005, f"C6H12 Cp({T_ref}) rel_err={rel_err:.4%}"
+    for T_ref, cp_nist in nist_c6h6.items():
+        rel_err = abs(calc_cp_species("C6H6", T_ref) - cp_nist) / cp_nist
+        assert rel_err < 0.005, f"C6H6 Cp({T_ref}) rel_err={rel_err:.4%}"
+
+    # Exact Kirchhoff differential identity and 4th-order numerical van 't Hoff check across 300-650 K
+    from tcr.thermo import calc_ln_kp, DELTA_CP_COEFFS
+
+    dT = 0.1
+    for rxn, dh_fn in [
+        ("meoh", calc_dH_rxn_meoh),
+        ("rwgs", calc_dH_rxn_rwgs),
+        ("ch", calc_dH_rxn_ch),
+    ]:
+        dc = DELTA_CP_COEFFS[rxn]
+        for T_val in np.linspace(300.0, 650.0, 15):
+            # 1. Exact Kirchhoff check on ln Kp(T) (4th-order Richardson stencil)
+            f_p1 = calc_ln_kp(rxn, T_val + dT)
+            f_m1 = calc_ln_kp(rxn, T_val - dT)
+            f_p2 = calc_ln_kp(rxn, T_val + 2.0 * dT)
+            f_m2 = calc_ln_kp(rxn, T_val - 2.0 * dT)
+            dlnK_dT = (-f_p2 + 8.0 * f_p1 - 8.0 * f_m1 + f_m2) / (12.0 * dT)
+            lhs = R_GAS * (T_val ** 2) * dlnK_dT
+            rhs = dh_fn(T_val)
+            rel_err = abs(lhs - rhs) / max(1.0, abs(rhs))
+            assert rel_err < 1e-11, (
+                f"Kirchhoff FD mismatch for {rxn} at {T_val} K: rel_err={rel_err:.3e}"
+            )
+            # 2. Exact analytical Kirchhoff consistency: dHr(T) integrated from DELTA_CP_COEFFS
+            # matches Delta Cp_r(T) and R*T^2 * (-d(dG/(RT))/dT) analytically
+            dcpr = dc[0] + dc[1] * T_val + dc[2] * (T_val ** 2) + dc[3] * (T_val ** 3)
+            dh_prime = (dh_fn(T_val + 1e-4) - dh_fn(T_val - 1e-4)) / 2e-4
+            assert abs(dh_prime - dcpr) < 1e-7 * max(1.0, abs(dcpr))
 
 
 

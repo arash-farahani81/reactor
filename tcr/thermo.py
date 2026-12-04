@@ -88,8 +88,8 @@ CP_COEFFS: Dict[str, np.ndarray] = {
     'H2O':    np.array([32.24,    1.924e-3,  1.055e-5, -3.596e-9]),
     'CH4':    np.array([19.25,    0.05213,   1.197e-5, -1.132e-8]),
     'N2':     np.array([28.88,   -1.570e-3,  8.080e-6, -2.870e-9]),
-    'C6H12':  np.array([-50.40,   0.6470,   -3.610e-4,  7.820e-8]),
-    'C6H6':   np.array([-33.90,   0.4720,   -2.980e-4,  7.080e-8]),
+    'C6H12':  np.array([-18.981357860011144, 0.37643504013673473, 0.0002414830267498636, -3.176553511665768e-07]),
+    'C6H6':   np.array([-25.36015886089531, 0.4107876463088549, -0.00015700198576119333, -2.866534282587039e-08]),
     'Ar':     np.array([20.786,   0.0,       0.0,       0.0]),
 }
 
@@ -134,7 +134,11 @@ DELTA_CP_COEFFS: Dict[str, np.ndarray] = {
 _LN_KEQ1_REF_500 = np.log(10.0) * (3066.0 / 500.0 - 10.592)
 _LN_KEQ2_REF_500 = np.log(10.0) * (-2073.0 / 500.0 + 2.029)
 
-# Exact standard reaction entropies Delta S_r,298:
+# Standard reaction entropies Delta S_r,298 [J/(mol*K)]:
+# - 'ch' (cyclohexane dehydrogenation): unanchored NIST Chemistry WebBook S_298 sum
+#   (269.31 + 3*130.68 - 298.39 = 362.96 J/(mol*K)), preserving pure ab-initio NIST thermodynamics.
+# - 'meoh', 'rwgs', 'co': anchored to Graaf et al. (1986/1988) / VBF (1996) equilibrium constants
+#   at T_0 = 500.0 K so ln Kp(T) matches Graaf/VBF at 500 K while obeying exact Kirchhoff van 't Hoff.
 def _compute_anchored_dS_298(rxn: str, ln_K_ref: float, T_0: float = 500.0) -> float:
     c = DELTA_CP_COEFFS[rxn]
     Tr = T_REF_ENTHALPY
@@ -318,7 +322,8 @@ def calc_dG_rxn_ch(T: float) -> float:
 # ---------------------------------------------------------------------------
 
 def calc_keq_meoh(T: float, P: Optional[float] = None, y: Optional[Union[Dict[str, float], np.ndarray]] = None,
-                  use_real_gas_eos: Optional[bool] = None) -> float:
+                  use_real_gas_eos: Optional[bool] = None,
+                  species_list: Optional[Sequence[str]] = None) -> float:
     """
     Thermodynamically consistent equilibrium constant Keq1 (bar^-2) for methanol synthesis:
     CO2 + 3 H2 <-> CH3OH + H2O (Delta n = -2).
@@ -329,12 +334,13 @@ def calc_keq_meoh(T: float, P: Optional[float] = None, y: Optional[Union[Dict[st
     K_ideal = calc_kp('meoh', T)
     is_real = use_real_gas_eos if use_real_gas_eos is not None else USE_REAL_GAS_EOS
     if is_real and P is not None and y is not None:
-        K_phi = calc_K_phi_1(T, P, y)
+        K_phi = calc_K_phi_1(T, P, y, species_list=species_list)
         return float(K_ideal / max(K_phi, 1e-15))
     return float(K_ideal)
 
 def calc_keq_rwgs(T: float, P: Optional[float] = None, y: Optional[Union[Dict[str, float], np.ndarray]] = None,
-                  use_real_gas_eos: Optional[bool] = None) -> float:
+                  use_real_gas_eos: Optional[bool] = None,
+                  species_list: Optional[Sequence[str]] = None) -> float:
     """
     Thermodynamically consistent equilibrium constant Keq2 (dimensionless) for reverse water-gas shift:
     CO2 + H2 <-> CO + H2O (Delta n = 0).
@@ -345,12 +351,13 @@ def calc_keq_rwgs(T: float, P: Optional[float] = None, y: Optional[Union[Dict[st
     K_ideal = calc_kp('rwgs', T)
     is_real = use_real_gas_eos if use_real_gas_eos is not None else USE_REAL_GAS_EOS
     if is_real and P is not None and y is not None:
-        K_phi = calc_K_phi_2(T, P, y)
+        K_phi = calc_K_phi_2(T, P, y, species_list=species_list)
         return float(K_ideal / max(K_phi, 1e-15))
     return float(K_ideal)
 
 def calc_kp_dehydrogenation(T: float, P: Optional[float] = None, y: Optional[Union[Dict[str, float], np.ndarray]] = None,
-                            use_real_gas_eos: Optional[bool] = None) -> float:
+                            use_real_gas_eos: Optional[bool] = None,
+                            species_list: Optional[Sequence[str]] = None) -> float:
     """
     Thermodynamically consistent equilibrium constant Kp (bar^3) for cyclohexane dehydrogenation:
     C6H12 <-> C6H6 + 3 H2 (Delta n = +3).
@@ -361,7 +368,7 @@ def calc_kp_dehydrogenation(T: float, P: Optional[float] = None, y: Optional[Uni
     K_ideal = calc_kp('ch', T)
     is_real = use_real_gas_eos if use_real_gas_eos is not None else USE_REAL_GAS_EOS
     if is_real and P is not None and y is not None:
-        K_phi = calc_K_phi_ch(T, P, y)
+        K_phi = calc_K_phi_ch(T, P, y, species_list=species_list)
         return float(K_ideal / max(K_phi, 1e-15))
     return float(K_ideal)
 
@@ -466,29 +473,64 @@ is_use_real_gas_eos = get_use_real_gas_eos
 SPECIES_TUBE: Tuple[str, ...] = ('H2', 'CO2', 'CO', 'CH3OH', 'H2O', 'CH4', 'N2')
 SPECIES_SHELL: Tuple[str, ...] = ('C6H12', 'C6H6', 'H2', 'Ar')
 
+def calc_pr_pure_params_deriv(species: str, T: float) -> Tuple[float, float, float]:
+    """
+    Calculates pure component Peng-Robinson parameters and temperature derivative:
+    (a_i(T) [Pa*m^6/mol^2], da_i/dT [Pa*m^6/(mol^2*K)], b_i [m^3/mol]).
+    """
+    props = CRIT_PROPS[species]
+    Tc = props['Tc']
+    Pc_Pa = props['Pc'] * 1e5
+    om = props['omega']
+    T_safe = max(float(T), 1.0)
+    Tr = T_safe / Tc
+    m = 0.37464 + 1.54226 * om - 0.26992 * (om ** 2)
+    s = 1.0 + m * (1.0 - np.sqrt(Tr))
+    alpha = s ** 2
+    ac = 0.45724 * ((R_GAS * Tc) ** 2) / Pc_Pa
+    a_i = ac * alpha
+    da_i_dT = -ac * (s * m) / np.sqrt(T_safe * Tc)
+    b_i = 0.07780 * (R_GAS * Tc) / Pc_Pa
+    return float(a_i), float(da_i_dT), float(b_i)
+
+
 def calc_pr_pure_params(species: str, T: float) -> Tuple[float, float]:
     """
     Calculates pure component Peng-Robinson parameters a_i(T) [Pa·m^6/mol^2] and b_i [m^3/mol].
     a_i(T) = 0.45724 * (R * T_c)^2 / P_c * [1 + m * (1 - sqrt(T_r))]^2
     b_i    = 0.07780 * R * T_c / P_c
     """
-    props = CRIT_PROPS[species]
-    Tc = props['Tc']
-    Pc_Pa = props['Pc'] * 1e5
-    om = props['omega']
-    Tr = max(float(T), 1.0) / Tc
-    m = 0.37464 + 1.54226 * om - 0.26992 * (om ** 2)
-    alpha = (1.0 + m * (1.0 - np.sqrt(Tr))) ** 2
-    a_i = 0.45724 * ((R_GAS * Tc) ** 2) / Pc_Pa * alpha
-    b_i = 0.07780 * (R_GAS * Tc) / Pc_Pa
-    return float(a_i), float(b_i)
+    a_i, _, b_i = calc_pr_pure_params_deriv(species, T)
+    return a_i, b_i
+
+
+def _pr_residual_gibbs_dimless(Z: float, A: float, B: float) -> float:
+    """
+    Dimensionless Peng-Robinson mixture residual Gibbs energy G^R / (R * T):
+      G^R/(RT) = (Z - 1) - ln(Z - B) - (A / (2*sqrt(2)*B)) * ln((Z + (1+sqrt(2))*B)/(Z + (1-sqrt(2))*B))
+    """
+    SQRT2 = 1.4142135623730951
+    if B <= 0.0 or Z <= B:
+        return 0.0
+    num = Z + (1.0 + SQRT2) * B
+    den = max(Z + (1.0 - SQRT2) * B, 1e-15)
+    return float(
+        (Z - 1.0)
+        - np.log(max(Z - B, 1e-15))
+        - (A / (2.0 * SQRT2 * B)) * np.log(max(num / den, 1e-15))
+    )
+
 
 def _solve_cubic_pr(A: float, B: float, phase: str = 'gas') -> float:
     """
     Solves the cubic Peng-Robinson equation for compressibility factor Z:
     Z^3 - (1 - B)*Z^2 + (A - 3*B^2 - 2*B)*Z - (A*B - B^2 - B^3) = 0
-    Returns the physical root (largest for gas, smallest for liquid).
+    When 3 real positive roots (Z > B) exist, selects the thermodynamically stable root
+    minimizing residual Gibbs energy G^R / (R*T) (unless phase == 'liquid' explicitly).
     """
+    if B <= 0.0:
+        return 1.0
+
     p = -(1.0 - B)
     q = A - 3.0 * (B ** 2) - 2.0 * B
     r = -(A * B - (B ** 2) - (B ** 3))
@@ -514,29 +556,29 @@ def _solve_cubic_pr(A: float, B: float, phase: str = 'gas') -> float:
 
     valid_roots = [z for z in roots if z > B]
     if not valid_roots:
-        return 1.0
+        return float(max(1.0, B + 1e-6))
+    if len(valid_roots) == 1:
+        return valid_roots[0]
     if phase.lower() == 'liquid':
         return min(valid_roots)
-    return max(valid_roots)
+    # Multiple Z > B roots: select thermodynamically stable root minimizing G^R / (R*T)
+    return min(valid_roots, key=lambda z: _pr_residual_gibbs_dimless(z, A, B))
 
-def calc_pr_eos(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
-                species_list: Optional[Sequence[str]] = None,
-                phase: str = 'gas') -> Tuple[float, Dict[str, float]]:
-    """
-    Computes compressibility factor Z and component fugacity coefficients phi_i using Peng-Robinson EOS.
-    P can be provided in Pa (> 500) or bar (<= 500).
-    y can be provided as a dict {species: mole_fraction} or array-like.
-    """
-    P_Pa = float(P) * 1e5 if float(P) <= 500.0 else float(P)
-    T_K = max(float(T), 10.0)
 
+def _parse_pr_composition(
+    y: Union[Dict[str, float], np.ndarray, Sequence[float]],
+    species_list: Optional[Sequence[str]] = None,
+) -> Tuple[List[str], np.ndarray]:
+    """Normalizes PR-EOS species list and non-negative mole fractions."""
     if isinstance(y, dict):
         comps = list(y.keys())
         y_arr = np.array([max(float(y[c]), 0.0) for c in comps], dtype=float)
     else:
-        y_arr = np.array(y, dtype=float).ravel()
+        y_arr = np.maximum(np.array(y, dtype=float).ravel(), 0.0)
         if species_list is not None:
             comps = list(species_list)
+            if len(y_arr) != len(comps):
+                raise ValueError(f"Length of composition y ({len(y_arr)}) does not match species_list ({len(comps)}).")
         elif len(y_arr) == 7:
             comps = list(SPECIES_TUBE)
         elif len(y_arr) == 4:
@@ -546,13 +588,57 @@ def calc_pr_eos(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Seque
         else:
             raise ValueError(f"Cannot infer species list for array of length {len(y_arr)}; provide species_list.")
 
-    y_sum = np.sum(y_arr)
-    if y_sum > 0:
-        y_norm = y_arr / y_sum
-    else:
-        y_norm = np.ones(len(comps)) / len(comps)
-
     n = len(comps)
+    if n == 0:
+        return [], np.zeros(0, dtype=float)
+
+    y_sum = float(np.sum(y_arr))
+    if y_sum <= 0.0:
+        return comps, np.zeros(0, dtype=float)
+    y_norm = y_arr / y_sum
+    return comps, y_norm
+
+
+def _resolve_pr_pressure_pa(P: float, P_unit: Optional[str] = None) -> float:
+    """
+    Resolves pressure to Pascals.
+    - Explicit P_unit='Pa' or 'bar' disables unit guessing cleanly.
+    - Legacy P_unit=None maintains backwards compatibility for unmigrated callers
+      (< 1000.0 treated as bar, >= 1000.0 treated as Pa).
+    """
+    P_val = float(P)
+    if P_val <= 0.0:
+        return 0.0
+    if P_unit is not None:
+        u = P_unit.strip().lower()
+        if u == 'pa':
+            return P_val
+        if u == 'bar':
+            return P_val * 1e5
+        raise ValueError(f"Unsupported P_unit '{P_unit}'; expected 'Pa' or 'bar'.")
+    return P_val * 1e5 if P_val < 1000.0 else P_val
+
+
+def calc_pr_eos(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
+                species_list: Optional[Sequence[str]] = None,
+                phase: str = 'gas',
+                P_unit: Optional[str] = None) -> Tuple[float, Dict[str, float]]:
+    """
+    Computes compressibility factor Z and component fugacity coefficients phi_i using Peng-Robinson EOS.
+    Use explicit P_unit='Pa' or P_unit='bar' (or calc_pr_eos_bar) to avoid legacy heuristic scaling.
+    Returns ideal-gas (Z=1.0, phi_i=1.0) safely when P <= 0.0 or composition is empty.
+    """
+    comps, y_norm = _parse_pr_composition(y, species_list=species_list)
+    n = len(comps)
+    if n == 0 or len(y_norm) == 0:
+        return 1.0, {c: 1.0 for c in comps}
+
+    P_Pa = _resolve_pr_pressure_pa(P, P_unit=P_unit)
+    if P_Pa <= 0.0:
+        return 1.0, {c: 1.0 for c in comps}
+
+    T_K = max(float(T), 10.0)
+
     a_pure = np.zeros(n)
     b_pure = np.zeros(n)
     for i, c in enumerate(comps):
@@ -565,6 +651,8 @@ def calc_pr_eos(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Seque
 
     A = a_mix * P_Pa / ((R_GAS * T_K) ** 2)
     B = b_mix * P_Pa / (R_GAS * T_K)
+    if B <= 1e-15 or a_mix <= 0.0:
+        return 1.0, {c: 1.0 for c in comps}
 
     Z = _solve_cubic_pr(A, B, phase=phase)
 
@@ -584,60 +672,164 @@ def calc_pr_eos(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Seque
 
     return Z, phi
 
+
+def calc_pr_eos_bar(T: float, P_bar: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
+                    species_list: Optional[Sequence[str]] = None,
+                    phase: str = 'gas') -> Tuple[float, Dict[str, float]]:
+    """Explicit bar-pressure wrapper around calc_pr_eos(..., P_unit='bar')."""
+    return calc_pr_eos(T, P_bar, y, species_list=species_list, phase=phase, P_unit='bar')
+
+
+def _calc_pr_mixture_H_dep(T_K: float, P_Pa: float, comps: List[str], y_norm: np.ndarray,
+                           phase: str = 'gas') -> Tuple[float, float, Dict[str, float]]:
+    """Computes analytical PR mixture departure enthalpy H_dep [J/mol], Z, and phi dict."""
+    n = len(comps)
+    if n == 0 or P_Pa <= 0.0:
+        return 0.0, 1.0, {c: 1.0 for c in comps}
+
+    a_pure = np.zeros(n)
+    da_pure = np.zeros(n)
+    b_pure = np.zeros(n)
+    for i, c in enumerate(comps):
+        a_pure[i], da_pure[i], b_pure[i] = calc_pr_pure_params_deriv(c, T_K)
+
+    a_matrix = np.sqrt(np.outer(a_pure, a_pure))
+    with np.errstate(divide='ignore', invalid='ignore'):
+        inv_a = np.where(a_pure > 0.0, da_pure / a_pure, 0.0)
+    da_matrix = 0.5 * a_matrix * (inv_a[:, None] + inv_a[None, :])
+
+    a_mix = float(y_norm @ a_matrix @ y_norm)
+    da_m_dT = float(y_norm @ da_matrix @ y_norm)
+    b_mix = float(np.sum(y_norm * b_pure))
+
+    A = a_mix * P_Pa / ((R_GAS * T_K) ** 2)
+    B = b_mix * P_Pa / (R_GAS * T_K)
+    if B <= 1e-15 or a_mix <= 0.0:
+        return 0.0, 1.0, {c: 1.0 for c in comps}
+
+    Z = _solve_cubic_pr(A, B, phase=phase)
+    SQRT2 = 1.4142135623730951
+    log_term = np.log((Z + (1.0 + SQRT2) * B) / max(Z + (1.0 - SQRT2) * B, 1e-15))
+
+    H_dep = float(
+        R_GAS * T_K * (Z - 1.0)
+        + ((T_K * da_m_dT - a_mix) / (2.0 * SQRT2 * b_mix)) * log_term
+    )
+
+    phi: Dict[str, float] = {}
+    for i, c in enumerate(comps):
+        sum_ay = float(np.sum(y_norm * a_matrix[i, :]))
+        ln_phi_i = (
+            (b_pure[i] / b_mix) * (Z - 1.0)
+            - np.log(max(Z - B, 1e-15))
+            - (A / (2.0 * SQRT2 * B)) * (2.0 * sum_ay / a_mix - b_pure[i] / b_mix) * log_term
+        )
+        phi[c] = float(np.exp(ln_phi_i))
+
+    return H_dep, float(Z), phi
+
+
+def calc_pr_departure_thermo(
+    T: float,
+    P_Pa: float,
+    y: Union[Dict[str, float], np.ndarray, Sequence[float]],
+    species_list: Optional[Sequence[str]] = None,
+    phase: str = 'gas',
+) -> Tuple[float, float, np.ndarray, float, Dict[str, float]]:
+    """
+    Computes exact Peng-Robinson real-gas thermodynamic departure properties at (T [K], P_Pa [Pa], y):
+      Returns (H_dep_J_mol, Cp_dep_J_molK, H_bar_dep_J_mol_arr, Z, phi).
+    - H_dep_J_mol: analytical mixture enthalpy departure H - H^ig [J/mol].
+    - Cp_dep_J_molK: mixture heat-capacity departure (d H_dep / dT)_{P,y} [J/(mol*K)].
+    - H_bar_dep_J_mol_arr: partial molar departure enthalpies -R*T^2*(d ln phi_i / dT)_{P,y} [J/mol].
+    """
+    comps, y_norm = _parse_pr_composition(y, species_list=species_list)
+    n = len(comps)
+    if n == 0 or len(y_norm) == 0 or float(P_Pa) <= 0.0:
+        return 0.0, 0.0, np.zeros(n, dtype=float), 1.0, {c: 1.0 for c in comps}
+
+    T_K = max(float(T), 10.0)
+    P_val = float(P_Pa)
+
+    H_dep, Z, phi = _calc_pr_mixture_H_dep(T_K, P_val, comps, y_norm, phase=phase)
+
+    dT = 1e-3
+    T_plus = T_K + dT
+    T_minus = max(T_K - dT, 1.0)
+    step = T_plus - T_minus
+
+    H_plus, _, phi_plus = _calc_pr_mixture_H_dep(T_plus, P_val, comps, y_norm, phase=phase)
+    H_minus, _, phi_minus = _calc_pr_mixture_H_dep(T_minus, P_val, comps, y_norm, phase=phase)
+
+    Cp_dep = float((H_plus - H_minus) / step)
+    H_bar_dep = np.array(
+        [-R_GAS * (T_K ** 2) * (np.log(phi_plus[c]) - np.log(phi_minus[c])) / step for c in comps],
+        dtype=float,
+    )
+    return float(H_dep), float(Cp_dep), H_bar_dep, float(Z), phi
+
+
 def calc_compressibility_factor_pr(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
                                    species_list: Optional[Sequence[str]] = None,
-                                   phase: str = 'gas') -> float:
+                                   phase: str = 'gas',
+                                   P_unit: Optional[str] = None) -> float:
     """Computes Peng-Robinson compressibility factor Z(T, P, y)."""
-    Z, _ = calc_pr_eos(T, P, y, species_list=species_list, phase=phase)
+    Z, _ = calc_pr_eos(T, P, y, species_list=species_list, phase=phase, P_unit=P_unit)
     return Z
 
 def calc_fugacity_coefficients_pr(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
                                   species_list: Optional[Sequence[str]] = None,
-                                  phase: str = 'gas') -> Dict[str, float]:
+                                  phase: str = 'gas',
+                                  P_unit: Optional[str] = None) -> Dict[str, float]:
     """Computes Peng-Robinson component fugacity coefficients phi_i(T, P, y)."""
-    _, phi = calc_pr_eos(T, P, y, species_list=species_list, phase=phase)
+    _, phi = calc_pr_eos(T, P, y, species_list=species_list, phase=phase, P_unit=P_unit)
     return phi
 
 def calc_K_phi_1(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
-                 species_list: Optional[Sequence[str]] = None) -> float:
+                 species_list: Optional[Sequence[str]] = None,
+                 P_unit: Optional[str] = None) -> float:
     """
     Reaction 1 (CO2 + 3 H2 <-> CH3OH + H2O):
     K_phi,1 = (phi_MeOH * phi_H2O) / (phi_CO2 * phi_H2^3)
     """
-    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list)
+    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list, P_unit=P_unit)
     return float((phi['CH3OH'] * phi['H2O']) / (phi['CO2'] * (phi['H2'] ** 3)))
 
 def calc_K_phi_2(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
-                 species_list: Optional[Sequence[str]] = None) -> float:
+                 species_list: Optional[Sequence[str]] = None,
+                 P_unit: Optional[str] = None) -> float:
     """
     Reaction 2 (CO2 + H2 <-> CO + H2O):
     K_phi,2 = (phi_CO * phi_H2O) / (phi_CO2 * phi_H2)
     """
-    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list)
+    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list, P_unit=P_unit)
     return float((phi['CO'] * phi['H2O']) / (phi['CO2'] * phi['H2']))
 
 def calc_K_phi_3(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
-                 species_list: Optional[Sequence[str]] = None) -> float:
+                 species_list: Optional[Sequence[str]] = None,
+                 P_unit: Optional[str] = None) -> float:
     """
     Reaction 3 (CO + 2 H2 <-> CH3OH):
     K_phi,3 = phi_MeOH / (phi_CO * phi_H2^2)
     """
-    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list)
+    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list, P_unit=P_unit)
     return float(phi['CH3OH'] / (phi['CO'] * (phi['H2'] ** 2)))
 
 def calc_K_phi_ch(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
-                  species_list: Optional[Sequence[str]] = None) -> float:
+                  species_list: Optional[Sequence[str]] = None,
+                  P_unit: Optional[str] = None) -> float:
     """
     Reaction 4 (C6H12 <-> C6H6 + 3 H2):
     K_phi,ch = (phi_C6H6 * phi_H2^3) / phi_C6H12
     """
-    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list)
+    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list, P_unit=P_unit)
     return float((phi['C6H6'] * (phi['H2'] ** 3)) / phi['C6H12'])
 
 def calc_K_phi(T: float, P: float, y: Union[Dict[str, float], np.ndarray, Sequence[float]],
-               species_list: Optional[Sequence[str]] = None) -> Dict[str, float]:
+               species_list: Optional[Sequence[str]] = None,
+               P_unit: Optional[str] = None) -> Dict[str, float]:
     """Computes all reaction fugacity correction factors K_phi for tube or shell mixtures."""
-    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list)
+    phi = calc_fugacity_coefficients_pr(T, P, y, species_list=species_list, P_unit=P_unit)
     res: Dict[str, float] = {}
     if 'CH3OH' in phi and 'H2O' in phi and 'CO2' in phi and 'H2' in phi:
         res['K_phi_1'] = float((phi['CH3OH'] * phi['H2O']) / (phi['CO2'] * (phi['H2'] ** 3)))

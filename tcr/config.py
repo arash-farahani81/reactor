@@ -8,7 +8,6 @@ from typing import List, Dict, Any, Optional
 import yaml
 import os
 import numpy as np
-from .thermo import set_use_real_gas_eos
 
 @dataclass
 class Parameter:
@@ -21,7 +20,7 @@ class GeometryConfig:
     L: float
     D_in: float
     D_out: float
-    D_shell_eff: float
+    D_shell_eff: Optional[float]
     N_tubes: int
     Kw: float
     p_t: Optional[float] = None
@@ -31,11 +30,18 @@ class GeometryConfig:
     a_H: float = field(init=False)
 
     def __post_init__(self):
-        if self.p_t is None:
-            self.p_t = float(np.sqrt(np.pi / (2.0 * np.sqrt(3.0))) * self.D_shell_eff)
-        self.A_tube = (np.pi / 4.0) * (self.D_in ** 2)
-        self.A_shell = (np.pi / 4.0) * (self.D_shell_eff ** 2 - self.D_out ** 2)
-        self.a_H = np.pi * self.D_in
+        tri_factor = float(np.sqrt(2.0 * np.sqrt(3.0) / np.pi))
+        if self.D_shell_eff is not None:
+            self.D_shell_eff = float(self.D_shell_eff)
+            self.p_t = float(self.D_shell_eff / tri_factor)
+        elif self.p_t is not None:
+            self.p_t = float(self.p_t)
+            self.D_shell_eff = float(self.p_t * tri_factor)
+        else:
+            raise ValueError("Either D_shell_eff or p_t must be provided in GeometryConfig.")
+        self.A_tube = float((np.pi / 4.0) * (self.D_in ** 2))
+        self.A_shell = float((np.pi / 4.0) * (self.D_shell_eff ** 2 - self.D_out ** 2))
+        self.a_H = float(np.pi * self.D_in)
 
 @dataclass
 class CatalystBedConfig:
@@ -192,7 +198,6 @@ def load_config(config_path: str = "config.yaml") -> AppConfig:
     )
 
     use_real_gas_eos = bool(data.get("use_real_gas_eos", False))
-    set_use_real_gas_eos(use_real_gas_eos)
     use_dynamic_thiele = bool(data.get("use_dynamic_thiele", False))
 
     opt_data = data["optimization"]

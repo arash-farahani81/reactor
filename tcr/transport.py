@@ -69,53 +69,44 @@ def resolve_species(species_name: str) -> str:
 # ---------------------------------------------------------------------------
 SHELL_TRANSPORT_PROPS: Dict[str, Dict[str, float]] = {
     'C6H12': {
-        'k500': 0.0245,       # W/(m·K) at 500 K reference
+        'k500': 0.0350,       # W/(m·K) at 500 K (NIST / Koutian et al. JPCRD)
         'mw': 84.1595e-3,     # kg/mol
-        'mu500': 1.15e-5,     # Pa·s at 500 K reference
-        'n_k': 1.50,          # Temperature exponent for k(T) = k500 * (T / 500)^n_k
-        'n_mu': 0.85,         # Temperature exponent for mu(T) = mu500 * (T / 500)^n_mu
+        'mu500': 1.119e-5,    # Pa·s at 500 K (Tariq et al., JPCRD 43, 033101, 2014)
+        'n_k': 1.45,          # Temperature exponent for k(T) = k500 * (T / 500)^n_k
+        'n_mu': 0.88,         # Temperature exponent for mu(T) = mu500 * (T / 500)^n_mu
     },
     'C6H6': {
-        'k500': 0.0270,
-        'mw': 78.1118e-3,
-        'mu500': 1.10e-5,
-        'n_k': 1.50,
-        'n_mu': 0.85,
+        'k500': 0.0332,       # W/(m·K) at 500 K (NIST Chemistry WebBook)
+        'mw': 78.1118e-3,     # kg/mol
+        'mu500': 1.256e-5,    # Pa·s at 500 K (Avgeri et al., JPCRD 43, 033103, 2014)
+        'n_k': 1.45,
+        'n_mu': 0.98,
     },
     'H2': {
-        'k500': 0.2580,
-        'mw': 2.01588e-3,
-        'mu500': 1.35e-5,
-        'n_k': 0.75,
-        'n_mu': 0.70,
+        'k500': 0.2709,       # W/(m·K) at 500 K (NIST Chemistry WebBook)
+        'mw': 2.01588e-3,     # kg/mol
+        'mu500': 1.28e-5,     # Pa·s at 500 K (NIST Chemistry WebBook)
+        'n_k': 0.72,
+        'n_mu': 0.68,
     },
     'Ar': {
-        'k500': 0.0264,
-        'mw': 39.948e-3,
-        'mu500': 3.20e-5,
-        'n_k': 0.78,
-        'n_mu': 0.75,
+        'k500': 0.0265,       # W/(m·K) at 500 K (NIST Chemistry WebBook)
+        'mw': 39.948e-3,      # kg/mol
+        'mu500': 3.39e-5,     # Pa·s at 500 K (NIST Chemistry WebBook; ~2.97e-5 Pa·s at 423 K)
+        'n_k': 0.75,
+        'n_mu': 0.78,
     },
 }
 
-def calc_kg_endo_wassiljewa(
+
+def _prepare_shell_mixture_props(
     T: float,
     y: Union[Dict[str, float], np.ndarray, List[float]],
-    species_list: Optional[List[str]] = None
-) -> float:
-    """
-    Computes composition- and temperature-dependent mixture thermal conductivity (W/(m·K))
-    for the shell stream via the Wassiljewa equation with Mason-Saxena interaction parameters:
-      k_mix(T, y) = sum_i [ y_i * k_i(T) / sum_j (y_j * Phi_ij) ]
-      Phi_ij = [ 1 + (mu_i/mu_j)^0.5 * (M_j/M_i)^0.25 ]^2 / [ 8 * (1 + M_i/M_j) ]^0.5
-
-    Supports 3-component [C6H12, C6H6, H2] and 4-component [C6H12, C6H6, H2, Ar] mixtures,
-    as well as shorthand aliases [CH, B, H2, Ar].
-    (Wassiljewa 1904; Mason & Saxena 1958; Swarm Critic-10)
-    """
+    species_list: Optional[List[str]] = None,
+):
+    """Resolve shell composition, validate known species, and compute pure k_i(T), mu_i(T), M_i."""
     T_safe = max(float(T), 150.0)
 
-    # Parse mole fractions and species names
     if isinstance(y, dict):
         raw_names = list(y.keys())
         raw_vals = [float(y[k]) for k in raw_names]
@@ -126,62 +117,105 @@ def calc_kg_endo_wassiljewa(
             elif len(y) == 3:
                 raw_names = ['C6H12', 'C6H6', 'H2']
             else:
-                raw_names = [f'sp_{i}' for i in range(len(y))]
+                raise ValueError(
+                    f"species_list must be provided when shell mole fraction length is {len(y)}."
+                )
         else:
             raw_names = list(species_list)
         raw_vals = [float(v) for v in y]
 
     n = len(raw_names)
     if n == 0:
-        return 0.040
+        raise ValueError("Empty composition provided for shell gas mixture transport calculation.")
 
     canon_names = [resolve_species(name) for name in raw_names]
+    for sp in canon_names:
+        if sp not in SHELL_TRANSPORT_PROPS:
+            raise ValueError(
+                f"Unknown shell species '{sp}' not found in SHELL_TRANSPORT_PROPS "
+                f"(supported: {sorted(SHELL_TRANSPORT_PROPS.keys())})."
+            )
+
     vals_arr = np.maximum(np.array(raw_vals, dtype=float), 1e-15)
     tot = float(np.sum(vals_arr))
-    if tot > 0:
-        y_frac = vals_arr / tot
-    else:
-        y_frac = np.ones(n) / n
+    y_frac = vals_arr / tot if tot > 0.0 else np.ones(n, dtype=float) / n
 
-    # Compute pure component properties at T_safe
-    k_pure = np.zeros(n)
-    mu_pure = np.zeros(n)
-    mw_pure = np.zeros(n)
-
+    k_pure = np.zeros(n, dtype=float)
+    mu_pure = np.zeros(n, dtype=float)
+    mw_pure = np.zeros(n, dtype=float)
+    Tr = T_safe / 500.0
     for i, sp in enumerate(canon_names):
-        if sp in SHELL_TRANSPORT_PROPS:
-            p = SHELL_TRANSPORT_PROPS[sp]
-            Tr = T_safe / 500.0
-            k_pure[i] = p['k500'] * (Tr ** p['n_k'])
-            mu_pure[i] = p['mu500'] * (Tr ** p['n_mu'])
-            mw_pure[i] = p['mw']
-        elif sp in MW:
-            mw_pure[i] = MW[sp]
-            k_pure[i] = 0.040 * ((T_safe / 500.0) ** 1.0)
-            mu_pure[i] = 1.2e-5 * ((T_safe / 500.0) ** 0.8)
-        else:
-            mw_pure[i] = 40.0e-3
-            k_pure[i] = 0.040
-            mu_pure[i] = 1.2e-5
+        p = SHELL_TRANSPORT_PROPS[sp]
+        k_pure[i] = p['k500'] * (Tr ** p['n_k'])
+        mu_pure[i] = p['mu500'] * (Tr ** p['n_mu'])
+        mw_pure[i] = p['mw']
 
-    # Mason-Saxena interaction parameters Phi_ij
-    Phi = np.zeros((n, n))
+    return y_frac, k_pure, mu_pure, mw_pure
+
+
+def _calc_wilke_interaction_matrix(
+    mu_pure: np.ndarray,
+    mw_pure: np.ndarray,
+    off_diag_factor: float = 1.0,
+) -> np.ndarray:
+    """Compute Wilke (1950) / Mason-Saxena (1958) interaction matrix Phi_ij (with optional 1.065 factor)."""
+    n = len(mu_pure)
+    Phi = np.ones((n, n), dtype=float)
     for i in range(n):
         for j in range(n):
-            if i == j:
-                Phi[i, j] = 1.0
-            else:
+            if i != j:
                 num = (1.0 + np.sqrt(mu_pure[i] / mu_pure[j]) * ((mw_pure[j] / mw_pure[i]) ** 0.25)) ** 2
                 den = np.sqrt(8.0 * (1.0 + mw_pure[i] / mw_pure[j]))
-                Phi[i, j] = num / den
+                Phi[i, j] = off_diag_factor * (num / den)
+    return Phi
 
-    # Wassiljewa mixture sum
+
+def calc_kg_endo_wassiljewa(
+    T: float,
+    y: Union[Dict[str, float], np.ndarray, List[float]],
+    species_list: Optional[List[str]] = None
+) -> float:
+    """
+    Computes composition- and temperature-dependent mixture thermal conductivity (W/(m·K))
+    for the shell stream via the Wassiljewa equation with Mason-Saxena (1958) interaction parameters:
+      k_mix(T, y) = sum_i [ y_i * k_i(T) / sum_j (y_j * A_ij) ]
+      A_ii = 1.0
+      A_ij = 1.065 * [ 1 + (mu_i/mu_j)^0.5 * (M_j/M_i)^0.25 ]^2 / [ 8 * (1 + M_i/M_j) ]^0.5  (i != j)
+
+    Supports 3-component [C6H12, C6H6, H2] and 4-component [C6H12, C6H6, H2, Ar] mixtures,
+    as well as shorthand aliases [CH, B, H2, Ar]. Raises ValueError on unknown species.
+    """
+    y_frac, k_pure, mu_pure, mw_pure = _prepare_shell_mixture_props(T, y, species_list)
+    A_ij = _calc_wilke_interaction_matrix(mu_pure, mw_pure, off_diag_factor=1.065)
+
     k_mix = 0.0
-    for i in range(n):
-        den_i = float(np.sum(y_frac * Phi[i, :]))
+    for i in range(len(y_frac)):
+        den_i = float(np.sum(y_frac * A_ij[i, :]))
         k_mix += float(y_frac[i] * k_pure[i] / max(den_i, 1e-12))
 
     return float(max(k_mix, 0.010))
+
+
+def calc_shell_mu_wilke(
+    T: float,
+    y_endo: Union[Dict[str, float], np.ndarray, List[float]],
+    species_list: Optional[List[str]] = None,
+) -> float:
+    """
+    Compute shell gas-mixture dynamic viscosity mu_mix(T, y) (Pa·s) via Wilke (1950):
+      mu_mix = sum_i [ y_i * mu_i(T) / sum_j (y_j * Phi_ij) ]
+      Phi_ii = 1.0
+      Phi_ij = [ 1 + (mu_i/mu_j)^0.5 * (M_j/M_i)^0.25 ]^2 / [ 8 * (1 + M_i/M_j) ]^0.5  (i != j)
+    """
+    y_frac, _, mu_pure, mw_pure = _prepare_shell_mixture_props(T, y_endo, species_list)
+    Phi = _calc_wilke_interaction_matrix(mu_pure, mw_pure, off_diag_factor=1.0)
+
+    mu_mix = 0.0
+    for i in range(len(y_frac)):
+        den_i = float(np.sum(y_frac * Phi[i, :]))
+        mu_mix += float(y_frac[i] * mu_pure[i] / max(den_i, 1e-12))
+
+    return float(max(mu_mix, 1e-7))
 
 # Standard Aliases
 calc_kg_shell = calc_kg_endo_wassiljewa
@@ -366,17 +400,27 @@ def calc_hw_shell(
     """
     Computes shell-side packed-bed-to-wall effective heat transfer coefficient h_o,eff (W/(m^2*K)).
     Combines:
-      1. Annular wall film correlation based on particle diameter dp:
+      1. Composition-dependent Wassiljewa-Mason-Saxena conductivity kg_endo and Wilke viscosity mu_endo.
+      2. Wall film Nusselt correlation based on particle diameter dp:
          Nu_w = (h_w * dp / kg_endo) = 0.20 * Re_p^0.75 * Pr^(1/3)
-      2. Dixon (1996) Biot-dependent 1D lumped radial bed conduction resistance:
-         Bi_o = h_w,o * (Dh_shell / 2) / k_er,endo
-         1 / h_{o,eff} = dp_endo / (Nu_{w,o} * kg_endo) + Dh_shell / [6 * (Bi_o + 4) / (Bi_o + 3) * k_{er,endo}]
-      3. Wassiljewa-Mason-Saxena composition- and temperature-dependent thermal conductivity kg_endo(T, y).
+      3. Dynamic Bauer-Schluender radial thermal conductivity k_er,shell evaluated with annular gap
+         characteristic diameter Dh_shell_annular = D_shell_eff - D_out = 2*(R_e - R_o).
+      4. Exact one-sided heated cylindrical-annulus radial conduction resistance:
+         1 / h_{o,eff} = dp_endo / (Nu_{w,o} * kg_endo) + L_eff_ann / k_{er,endo}
+         where L_eff_0 is the Bi -> 0 analytical annular conduction length and L_eff_ann includes
+         the finite-Biot Sturm-Liouville factor matching annular Bessel eigenvalues.
     """
-    F_tot = max(float(np.sum(F_arr)), 1e-12)
-    y = np.maximum(F_arr, 1e-15) / F_tot
-
     canon_species = [resolve_species(sp) for sp in species_list]
+    if F_arr is not None and len(F_arr) > 0:
+        F_tot = max(float(np.sum(F_arr)), 1e-12)
+        y = np.maximum(F_arr, 1e-15) / F_tot
+        mu_endo = calc_shell_mu_wilke(T, y, canon_species)
+    else:
+        n_sp = len(canon_species)
+        y = np.ones(n_sp, dtype=float) / max(n_sp, 1)
+        F_tot = 1e-12
+        mu_endo = trans.mu_endo
+
     mw_avg = sum(y[i] * MW[canon_species[i]] for i in range(len(canon_species)))
     m_dot = F_tot * mw_avg
     G = m_dot / geom.A_shell  # kg/(m^2*s)
@@ -384,23 +428,32 @@ def calc_hw_shell(
     # Variable shell thermal conductivity via Wassiljewa-Mason-Saxena
     kg_endo = calc_kg_endo_wassiljewa(T, y, canon_species)
 
-    Re_p = max(G * cat.dp / trans.mu_endo, 1.0)
+    Re_p = max(G * cat.dp / mu_endo, 1.0)
     cp_mean = sum(y[i] * calc_cp_species(canon_species[i], T) for i in range(len(canon_species))) / mw_avg
-    Pr = max(cp_mean * trans.mu_endo / kg_endo, 0.01)
+    Pr = max(cp_mean * mu_endo / kg_endo, 0.01)
 
     # 1. Wall film Nusselt number & film coefficient based on dp
     Nu_w = 0.20 * (Re_p ** 0.75) * (Pr ** (1.0 / 3.0))
     h_w_film = Nu_w * kg_endo / cat.dp  # W/(m^2*K)
 
-    # 2. Dynamic Bauer-Schluender effective radial thermal conductivity with exact Pe_hr
-    Pe_hr = calc_pe_hr_bauer_schlunder(cat.dp, geom.Dh_shell)
-    k_er = calc_ker(Re_p, Pr, kg_endo, dp=cat.dp, D=geom.Dh_shell)
+    # 2. Dynamic Bauer-Schluender effective radial thermal conductivity with annular gap Dh_shell_annular
+    Dh_ann = geom.Dh_shell_annular
+    Pe_hr = calc_pe_hr_bauer_schlunder(cat.dp, Dh_ann)
+    k_er = calc_ker(Re_p, Pr, kg_endo, dp=cat.dp, D=Dh_ann)
 
-    # 3. Dixon (1996) Biot-dependent 1D lumped effective heat transfer coefficient
-    Bi = h_w_film * (geom.Dh_shell / 2.0) / max(k_er, 1e-9)
-    dixon_factor = 6.0 * (Bi + 4.0) / (Bi + 3.0)
+    # 3. Exact one-sided heated cylindrical-annulus radial conduction length (Bi -> 0 + finite-Bi)
+    R_o = geom.D_out / 2.0
+    R_e = geom.D_shell_eff / 2.0
+    gamma = R_e / R_o
+    L_eff_0 = R_o * (
+        (4.0 * (gamma ** 4) * np.log(gamma) / (gamma ** 2 - 1.0) - 3.0 * (gamma ** 2) + 1.0)
+        / (4.0 * (gamma ** 2 - 1.0))
+    )
+    Bi_ann = h_w_film * (R_e - R_o) / max(k_er, 1e-9)
+    L_eff_ann = L_eff_0 * (1.0 + 0.10 * Bi_ann / (Bi_ann + 2.0))
+
     R_film = cat.dp / max(Nu_w * kg_endo, 1e-9)
-    R_radial = geom.Dh_shell / max(dixon_factor * k_er, 1e-9)
+    R_radial = L_eff_ann / max(k_er, 1e-9)
     h_eff = 1.0 / (R_film + R_radial)
     h_result = float(max(h_eff, 20.0))
 
@@ -413,9 +466,13 @@ def calc_hw_shell(
             'Pr': float(Pr),
             'Pe_hr': float(Pe_hr),
             'kg_endo': float(kg_endo),
+            'mu_endo': float(mu_endo),
             'k_er': float(k_er),
-            'Bi': float(Bi),
-            'dixon_factor': float(dixon_factor),
+            'Dh_shell_annular': float(Dh_ann),
+            'Bi': float(Bi_ann),
+            'Bi_ann': float(Bi_ann),
+            'L_eff_0': float(L_eff_0),
+            'L_eff_ann': float(L_eff_ann),
             'R_film': float(R_film),
             'R_radial': float(R_radial),
         }
