@@ -7,9 +7,10 @@ Numerical solvers for:
 
 import numpy as np
 from scipy.integrate import solve_ivp, solve_bvp
+from scipy.interpolate import PchipInterpolator
 from .thermo import (
     R_GAS, calc_cp_species, calc_dH_rxn_meoh, calc_dH_rxn_rwgs, calc_dH_rxn_ch, MW,
-    is_use_real_gas_eos, calc_compressibility_factor_pr
+    is_use_real_gas_eos, calc_pr_eos, calc_pr_departure_thermo
 )
 from .geometry import ReactorGeometry
 from .config import CatalystBedConfig, TransportConfig, SolverConfig
@@ -17,10 +18,60 @@ from .kinetics import (
     kinetics_vbf_production, kinetics_ch_production,
     kinetics_graaf_benchmark, kinetics_itoh_benchmark
 )
-from .transport import calc_U_tcr, calc_U_cmr, calc_ergun_dp, calc_hw_tube
+from .transport import (
+    calc_U_tcr, calc_U_cmr, calc_ergun_dp, calc_hw_tube, calc_shell_mu_wilke
+)
 
 SPECIES_TUBE = ['H2', 'CO2', 'CO', 'CH3OH', 'H2O', 'CH4', 'N2']
 SPECIES_SHELL = ['C6H12', 'C6H6', 'H2', 'Ar']
+
+# Exact tube reaction stoichiometries along SPECIES_TUBE = [H2, CO2, CO, CH3OH, H2O, CH4, N2]
+_NU_MEOH_TUBE = np.array([-3.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0], dtype=float)
+_NU_RWGS_TUBE = np.array([-1.0, -1.0, 1.0, 0.0, 1.0, 0.0, 0.0], dtype=float)
+_PRESSURE_COLLAPSE_PA = 1.5e4
+
+
+def _resolve_eos_flag(use_real_gas_eos: bool | None) -> bool:
+    """Resolve explicit EOS flag safely without hidden multiprocessing global reliance."""
+    return bool(is_use_real_gas_eos()) if use_real_gas_eos is None else bool(use_real_gas_eos)
+
+
+def _compute_tube_thermo_real_gas(
+    T_exo: float, P_exo: float, F_exo: np.ndarray, y_exo: np.ndarray,
+    dH_meoh_ig: float, dH_rwgs_ig: float, is_real_eos: bool
+) -> tuple[float, float, float, float]:
+    """
+    Compute (FCp, dH_meoh, dH_rwgs, Z_exo) for the tube stream.
+    When is_real_eos=True, adds PR departure Cp_dep and partial molar enthalpy departures
+    sum(nu_i * H_bar_dep_i) to the energy balance alongside Z_exo for Ergun momentum.
+    """
+    FCp_ig = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
+    if not is_real_eos:
+        return float(FCp_ig), float(dH_meoh_ig), float(dH_rwgs_ig), 1.0
+
+    F_tot = float(np.sum(F_exo))
+    _, Cp_dep, H_bar_dep, Z_exo, _ = calc_pr_departure_thermo(
+        T_exo, P_exo, y_exo, species_list=SPECIES_TUBE
+    )
+    FCp_real = FCp_ig + F_tot * Cp_dep
+    dH_meoh_real = dH_meoh_ig + float(np.dot(_NU_MEOH_TUBE, H_bar_dep))
+    dH_rwgs_real = dH_rwgs_ig + float(np.dot(_NU_RWGS_TUBE, H_bar_dep))
+    return float(FCp_real), float(dH_meoh_real), float(dH_rwgs_real), float(Z_exo)
+
+
+def _calc_shell_thermo_ergun_props(
+    T_endo: float, P_endo: float, F_endo: np.ndarray, y_endo: np.ndarray,
+    species_shell: list[str], is_real_eos: bool
+) -> tuple[float, float, float]:
+    """Return (Z_endo, mu_endo, mw_endo) with Wilke viscosity and PR Z_endo when active."""
+    n_sp = len(species_shell)
+    mw_endo = sum(y_endo[i] * MW[species_shell[i]] for i in range(n_sp))
+    mu_endo = calc_shell_mu_wilke(T_endo, y_endo, species_list=species_shell)
+    if is_real_eos:
+        Z_endo, _ = calc_pr_eos(T_endo, P_endo, y_endo, species_list=species_shell, P_unit='Pa')
+    else:
+        Z_endo = 1.0
+    return float(Z_endo), float(mu_endo), float(mw_endo)
 
 
 def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.ndarray,
@@ -30,7 +81,8 @@ def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.n
                                          trans: TransportConfig | None = None,
                                          F_exo_tot: float = 0.640,
                                          Q_wall: float | None = None,
-                                         full_fugacity_vbf: bool = False) -> tuple[float, float, float, float]:
+                                         full_fugacity_vbf: bool = False,
+                                         use_real_gas_eos: bool | None = None) -> tuple[float, float, float, float]:
     """
     Evaluates tube-side reaction rates using 2-point Gauss-Legendre quadrature
     across the parabolic radial temperature profile:
@@ -43,8 +95,11 @@ def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.n
     Returns:
         (r_meoh, r_rwgs, dH_meoh, dH_rwgs)
     """
+    is_real_eos = _resolve_eos_flag(use_real_gas_eos)
     if kinetics_mode != "production_vbf":
-        r1, r2, r3 = kinetics_graaf_benchmark(T_exo, P_exo, y_exo, cat_exo.eta)
+        r1, r2, r3 = kinetics_graaf_benchmark(
+            T_exo, P_exo, y_exo, cat_exo.eta, use_real_gas_eos=is_real_eos
+        )
         return float(r1 + r3), float(r2 - r1), calc_dH_rxn_meoh(T_exo), calc_dH_rxn_rwgs(T_exo)
 
     eff_eta = "dynamic" if use_dynamic_thiele else cat_exo.eta
@@ -70,7 +125,8 @@ def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.n
         q_v = float(Q_wall) / geom.A_tube
     else:
         r_m_pre, r_r_pre = kinetics_vbf_production(
-            T_exo, P_exo, y_exo, eff_eta, full_fugacity_vbf=full_fugacity_vbf
+            T_exo, P_exo, y_exo, eff_eta,
+            full_fugacity_vbf=full_fugacity_vbf, use_real_gas_eos=is_real_eos,
         )
         q_v = cat_exo.rho_b * ((-dH_m) * r_m_pre + (-dH_r) * r_r_pre)
 
@@ -82,10 +138,12 @@ def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.n
     T2 = max(T_exo - delta_T_rad * sqrt3_over_3, 273.15)
 
     r_m1, r_r1 = kinetics_vbf_production(
-        T1, P_exo, y_exo, eff_eta, full_fugacity_vbf=full_fugacity_vbf
+        T1, P_exo, y_exo, eff_eta,
+        full_fugacity_vbf=full_fugacity_vbf, use_real_gas_eos=is_real_eos,
     )
     r_m2, r_r2 = kinetics_vbf_production(
-        T2, P_exo, y_exo, eff_eta, full_fugacity_vbf=full_fugacity_vbf
+        T2, P_exo, y_exo, eff_eta,
+        full_fugacity_vbf=full_fugacity_vbf, use_real_gas_eos=is_real_eos,
     )
 
     r_meoh_eff = 0.5 * (r_m1 + r_m2)
@@ -196,11 +254,14 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
                                    assert_pass: bool = True,
                                    use_dynamic_thiele: bool = False,
                                    ho_factor: float = 1.0,
-                                   full_fugacity_vbf: bool = False) -> dict:
+                                   full_fugacity_vbf: bool = False,
+                                   use_real_gas_eos: bool | None = None,
+                                   full_fugacity_shell: bool = False) -> dict:
     """
     Cross-verifies the Under-Relaxed Picard BVP solution against scipy.integrate.solve_bvp (collocation)
     across all 14 state variables (< 0.2% maximum relative deviation).
     """
+    is_real_eos = _resolve_eos_flag(use_real_gas_eos)
     z_grid = sol_picard.t
     len_endo = len(y_endo_0)
     species_shell = SPECIES_SHELL[:len_endo]
@@ -214,14 +275,14 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
         dS = np.zeros_like(S)
         for j in range(m):
             F_t = np.maximum(S[0:7, j], 1e-15)
-            F_s = np.maximum(S[7:7+len_endo, j], 1e-15)
+            F_s = np.maximum(S[7:7+len_endo, j], 0.0)
             T_t = max(S[7+len_endo, j], 200.0)
             T_s = max(S[8+len_endo, j], 200.0)
             P_t = max(S[9+len_endo, j], 1e4)
             P_s = max(S[10+len_endo, j], 1e4)
 
-            F_tot_t = np.sum(F_t)
-            F_tot_s = np.sum(F_s)
+            F_tot_t = float(np.sum(F_t))
+            F_tot_s = max(float(np.sum(F_s)), 1e-15)
             y_t = F_t / F_tot_t
             y_s = F_s / F_tot_s
 
@@ -232,15 +293,25 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
                 r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                     T_t, P_t, y_t, cat_exo, geom, kinetics_mode="production_vbf",
                     use_dynamic_thiele=use_dynamic_thiele, trans=trans,
-                    F_exo_tot=F_tot_t, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
+                    F_exo_tot=F_tot_t, Q_wall=Q_wall,
+                    full_fugacity_vbf=full_fugacity_vbf, use_real_gas_eos=is_real_eos
                 )
                 eff_endo = "dynamic" if use_dynamic_thiele else cat_endo.eta
-                r_ch = kinetics_ch_production(T_s, P_s, y_s, eta_endo=eff_endo)
+                r_ch = kinetics_ch_production(
+                    T_s, P_s, y_s, eta_endo=eff_endo, rho_cat_endo=cat_endo.rho_b,
+                    use_real_gas_eos=is_real_eos, full_fugacity_shell=full_fugacity_shell,
+                )
             else:
-                r1, r2, r3 = kinetics_graaf_benchmark(T_t, P_t, y_t, cat_exo.eta)
+                r1, r2, r3 = kinetics_graaf_benchmark(
+                    T_t, P_t, y_t, cat_exo.eta, use_real_gas_eos=is_real_eos
+                )
                 r_meoh = r1 + r3
                 r_rwgs = r2 - r1
-                r_ch = kinetics_itoh_benchmark(T_s, P_s, y_s, mode="khademi_thermo", eta_endo=cat_endo.eta)
+                r_ch = kinetics_itoh_benchmark(
+                    T_s, P_s, y_s, mode="khademi_thermo", eta_endo=cat_endo.eta,
+                    rho_cat_endo=cat_endo.rho_b, use_real_gas_eos=is_real_eos,
+                    full_fugacity_shell=full_fugacity_shell,
+                )
                 dH_meoh = calc_dH_rxn_meoh(T_t)
                 dH_rwgs = calc_dH_rxn_rwgs(T_t)
 
@@ -262,25 +333,26 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
             if len_endo > 3:
                 dS[10:7+len_endo, j] = 0.0
 
-            FCp_t = sum(F_t[i] * calc_cp_species(SPECIES_TUBE[i], T_t) for i in range(7))
+            FCp_t, dH_meoh_eff, dH_rwgs_eff, Z_t = _compute_tube_thermo_real_gas(
+                T_t, P_t, F_t, y_t, dH_meoh, dH_rwgs, is_real_eos
+            )
             FCp_s = sum(F_s[i] * calc_cp_species(species_shell[i], T_s) for i in range(len_endo))
-            Q_rxn_t = geom.A_tube * cat_exo.rho_b * ((-dH_meoh) * r_meoh + (-dH_rwgs) * r_rwgs)
+            Q_rxn_t = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
             dS[7+len_endo, j] = (Q_rxn_t - Q_wall) / max(FCp_t, 1e-3)
             Q_rxn_s = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch
             dS[8+len_endo, j] = - (Q_rxn_s + Q_wall) / max(FCp_s, 1e-3)
 
             mw_t = sum(y_t[i] * MW[SPECIES_TUBE[i]] for i in range(7))
-            if is_use_real_gas_eos():
-                Z_t = calc_compressibility_factor_pr(T_t, P_t, y_t, species_list=SPECIES_TUBE)
-            else:
-                Z_t = 1.0
             rho_t = (P_t * mw_t) / (Z_t * R_GAS * T_t)
             u_t = (Z_t * F_tot_t * R_GAS * T_t) / (P_t * geom.A_tube)
             dS[9+len_endo, j] = calc_ergun_dp(u_t, rho_t, trans.mu_exo, cat_exo.dp, cat_exo.eps, Dh=geom.Dh_tube)
-            mw_s = sum(y_s[i] * MW[species_shell[i]] for i in range(len_endo))
-            rho_s = (P_s * mw_s) / (R_GAS * T_s)
-            u_s = (F_tot_s * R_GAS * T_s) / (P_s * geom.A_shell)
-            dS[10+len_endo, j] = - calc_ergun_dp(u_s, rho_s, trans.mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+
+            Z_s, mu_s, mw_s = _calc_shell_thermo_ergun_props(
+                T_s, P_s, F_s, y_s, species_shell, is_real_eos
+            )
+            rho_s = (P_s * mw_s) / (Z_s * R_GAS * T_s)
+            u_s = (Z_s * F_tot_s * R_GAS * T_s) / (P_s * geom.A_shell)
+            dS[10+len_endo, j] = - calc_ergun_dp(u_s, rho_s, mu_s, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
         return dS
 
     def bvp_bc(ya, yb):
@@ -343,9 +415,10 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
     }
 
 # Terminal event guards (Rule R5)
-def make_event_pressure_collapse(P_min):
+def make_event_pressure_collapse(P_min: float = _PRESSURE_COLLAPSE_PA, state_idx: int = -1):
+    """Terminal IVP event halting integration before pressure collapse at S[state_idx] <= P_min."""
     def event(z, S):
-        return S[-2] - P_min
+        return float(S[state_idx] - P_min)
     event.terminal = True
     event.direction = -1
     return event
@@ -359,16 +432,26 @@ def make_event_negative_flow():
     return event
 
 
+def _did_event_trigger(sol: object) -> bool:
+    """Return True if any terminal pressure-collapse event fired inside solve_ivp."""
+    t_events = getattr(sol, 't_events', None)
+    if getattr(sol, 'status', 0) != 1 or not t_events:
+        return False
+    return any(len(te) > 0 for te in t_events)
+
+
 def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: TransportConfig,
                        sol_cfg: SolverConfig, y0: np.ndarray, T0: float, P0: float,
                        F_total0: float, T_coolant: float = 503.15,
                        kinetics_mode: str = "production_vbf",
                        use_dynamic_thiele: bool = False,
-                       full_fugacity_vbf: bool = False) -> object:
+                       full_fugacity_vbf: bool = False,
+                       use_real_gas_eos: bool | None = None) -> object:
     """
     Solves conventional methanol reactor cooled by boiling water jacket.
     State vector: [F_exo (7), T_exo, P_exo]
     """
+    is_real_eos = _resolve_eos_flag(use_real_gas_eos)
     F_init = y0 * F_total0
     S0 = np.concatenate([F_init, [T0, P0]])
     z_eval = np.linspace(0.0, geom.L, sol_cfg.z_points)
@@ -379,7 +462,7 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
         T_exo = max(S[7], 200.0)
         P_exo = max(S[8], 1e4)
 
-        F_tot = np.sum(F_exo)
+        F_tot = float(np.sum(F_exo))
         y_exo = F_exo / F_tot
 
         # Dynamic overall heat transfer coefficient with boiling water jacket
@@ -390,10 +473,13 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
             r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                 T_exo, P_exo, y_exo, cat, geom, kinetics_mode="production_vbf",
                 use_dynamic_thiele=use_dynamic_thiele, trans=trans,
-                F_exo_tot=F_tot, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
+                F_exo_tot=F_tot, Q_wall=Q_wall,
+                full_fugacity_vbf=full_fugacity_vbf, use_real_gas_eos=is_real_eos,
             )
         else:
-            r1, r2, r3 = kinetics_graaf_benchmark(T_exo, P_exo, y_exo, cat.eta)
+            r1, r2, r3 = kinetics_graaf_benchmark(
+                T_exo, P_exo, y_exo, cat.eta, use_real_gas_eos=is_real_eos
+            )
             r_meoh = r1 + r3
             r_rwgs = r2 - r1
             dH_meoh = calc_dH_rxn_meoh(T_exo)
@@ -408,28 +494,30 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
         dF[5] = 0.0
         dF[6] = 0.0
 
-        # Exact temperature-dependent heat capacity flow (W/K)
-        FCp = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
-
-        Q_rxn = geom.A_tube * cat.rho_b * ((-dH_meoh) * r_meoh + (-dH_rwgs) * r_rwgs)
+        # Exact energy balance with PR Cp_dep & H_bar_dep when use_real_gas_eos=True
+        FCp, dH_meoh_eff, dH_rwgs_eff, Z = _compute_tube_thermo_real_gas(
+            T_exo, P_exo, F_exo, y_exo, dH_meoh, dH_rwgs, is_real_eos
+        )
+        Q_rxn = geom.A_tube * cat.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
         dT = (Q_rxn - Q_wall) / max(FCp, 1e-3)
 
         # Ergun pressure drop with PR-EOS compressibility and Eisfeld-Schnitzlein wall effect
         mw_avg = sum(y_exo[i] * MW[SPECIES_TUBE[i]] for i in range(7))
-        if is_use_real_gas_eos():
-            Z = calc_compressibility_factor_pr(T_exo, P_exo, y_exo, species_list=SPECIES_TUBE)
-        else:
-            Z = 1.0
         rho_g = (P_exo * mw_avg) / (Z * R_GAS * T_exo)
         u_s = (Z * F_tot * R_GAS * T_exo) / (P_exo * geom.A_tube)
         dP = calc_ergun_dp(u_s, rho_g, trans.mu_exo, cat.dp, cat.eps, Dh=geom.Dh_tube)
 
         return np.concatenate([dF, [dT, dP]])
 
+    ev_p_exo = make_event_pressure_collapse(_PRESSURE_COLLAPSE_PA, state_idx=8)
     sol = solve_ivp(
         odes_conv, (0.0, geom.L), S0, t_eval=z_eval, method='Radau',
-        rtol=sol_cfg.rtol, atol=sol_cfg.atol
+        rtol=sol_cfg.rtol, atol=sol_cfg.atol, events=[ev_p_exo]
     )
+    sol.pressure_collapsed = _did_event_trigger(sol)
+    sol.success = bool(sol.success and not sol.pressure_collapsed)
+    sol.use_real_gas_eos = is_real_eos
+    sol.T_coolant = float(T_coolant)
 
     # Post-calculate exact wall heat flux along z
     n_pts = len(sol.t)
@@ -479,11 +567,14 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
                     use_dynamic_thiele: bool = False,
                     ho_factor: float = 1.0,
                     full_fugacity_vbf: bool = False,
-                    isobaric_shell: bool = False) -> object:
+                    isobaric_shell: bool = False,
+                    use_real_gas_eos: bool | None = None,
+                    full_fugacity_shell: bool = False) -> object:
     """
     Solves Co-Current TCR (IVP from z=0 to z=L) using Radau IIA.
     State vector: [F_exo (7), F_endo (len_endo), T_exo, T_endo, P_exo, P_endo]
     """
+    is_real_eos = _resolve_eos_flag(use_real_gas_eos)
     len_endo = len(y_endo_0)
     species_shell = SPECIES_SHELL[:len_endo]
 
@@ -501,7 +592,7 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         P_exo = max(S[9+len_endo], 1e4)
         P_endo = max(S[10+len_endo], 1e4)
 
-        F_exo_tot = np.sum(F_exo)
+        F_exo_tot = float(np.sum(F_exo))
         F_endo_tot = max(float(np.sum(F_endo)), 1e-15)
         y_exo = F_exo / F_exo_tot
         y_endo = F_endo / F_endo_tot
@@ -518,26 +609,27 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
             r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                 T_exo, P_exo, y_exo, cat_exo, geom, kinetics_mode="production_vbf",
                 use_dynamic_thiele=use_dynamic_thiele, trans=trans,
-                F_exo_tot=F_exo_tot, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
+                F_exo_tot=F_exo_tot, Q_wall=Q_wall,
+                full_fugacity_vbf=full_fugacity_vbf, use_real_gas_eos=is_real_eos,
             )
             eff_eta_endo = "dynamic" if use_dynamic_thiele else cat_endo.eta
-            r_ch = kinetics_ch_production(T_endo, P_endo, y_endo, eta_endo=eff_eta_endo)
+            r_ch = kinetics_ch_production(
+                T_endo, P_endo, y_endo, eta_endo=eff_eta_endo, rho_cat_endo=cat_endo.rho_b,
+                use_real_gas_eos=is_real_eos, full_fugacity_shell=full_fugacity_shell,
+            )
         else:
-            r1, r2, r3 = kinetics_graaf_benchmark(T_exo, P_exo, y_exo, cat_exo.eta)
+            r1, r2, r3 = kinetics_graaf_benchmark(
+                T_exo, P_exo, y_exo, cat_exo.eta, use_real_gas_eos=is_real_eos
+            )
             r_meoh = r1 + r3
             r_rwgs = r2 - r1
-            r_ch = kinetics_itoh_benchmark(T_endo, P_endo, y_endo, mode="khademi_thermo", eta_endo=cat_endo.eta)
+            r_ch = kinetics_itoh_benchmark(
+                T_endo, P_endo, y_endo, mode="khademi_thermo", eta_endo=cat_endo.eta,
+                rho_cat_endo=cat_endo.rho_b, use_real_gas_eos=is_real_eos,
+                full_fugacity_shell=full_fugacity_shell,
+            )
             dH_meoh = calc_dH_rxn_meoh(T_exo)
             dH_rwgs = calc_dH_rxn_rwgs(T_exo)
-
-        # Smooth turn-off as raw_F_CH -> 0 to prevent numerical overshoot below zero
-        if raw_F_CH <= 0.0 and r_ch > 0.0:
-            r_ch_eff = 0.0
-        elif raw_F_CH < 1e-7 and r_ch > 0.0:
-            u = max(raw_F_CH / 1e-7, 0.0)
-            r_ch_eff = (3.0 * (u ** 2) - 2.0 * (u ** 3)) * r_ch
-        else:
-            r_ch_eff = r_ch
 
         dH_ch = calc_dH_rxn_ch(T_endo)
 
@@ -549,25 +641,23 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         dF_exo[4] = geom.A_tube * cat_exo.rho_b * (r_meoh + r_rwgs)
 
         dF_endo = np.zeros(len_endo)
-        dF_endo[0] = geom.A_shell * cat_endo.rho_b * (-r_ch_eff)
-        dF_endo[1] = geom.A_shell * cat_endo.rho_b * (r_ch_eff)
-        dF_endo[2] = geom.A_shell * cat_endo.rho_b * (3.0 * r_ch_eff)
+        dF_endo[0] = geom.A_shell * cat_endo.rho_b * (-r_ch)
+        dF_endo[1] = geom.A_shell * cat_endo.rho_b * (r_ch)
+        dF_endo[2] = geom.A_shell * cat_endo.rho_b * (3.0 * r_ch)
 
-        FCp_exo = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
+        FCp_exo, dH_meoh_eff, dH_rwgs_eff, Z_exo = _compute_tube_thermo_real_gas(
+            T_exo, P_exo, F_exo, y_exo, dH_meoh, dH_rwgs, is_real_eos
+        )
         FCp_endo = sum(F_endo[i] * calc_cp_species(species_shell[i], T_endo) for i in range(len_endo))
 
-        Q_rxn_exo = geom.A_tube * cat_exo.rho_b * ((-dH_meoh) * r_meoh + (-dH_rwgs) * r_rwgs)
+        Q_rxn_exo = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
         dT_exo = (Q_rxn_exo - Q_wall) / max(FCp_exo, 1e-3)
 
-        Q_rxn_endo = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch_eff
+        Q_rxn_endo = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch
         dT_endo = (Q_rxn_endo + Q_wall) / max(FCp_endo, 1e-3)
 
         # Ergun pressure drops with PR-EOS compressibility and Eisfeld-Schnitzlein wall effect
         mw_exo = sum(y_exo[i] * MW[SPECIES_TUBE[i]] for i in range(7))
-        if is_use_real_gas_eos():
-            Z_exo = calc_compressibility_factor_pr(T_exo, P_exo, y_exo, species_list=SPECIES_TUBE)
-        else:
-            Z_exo = 1.0
         rho_exo = (P_exo * mw_exo) / (Z_exo * R_GAS * T_exo)
         u_exo = (Z_exo * F_exo_tot * R_GAS * T_exo) / (P_exo * geom.A_tube)
         dP_exo = calc_ergun_dp(u_exo, rho_exo, trans.mu_exo, cat_exo.dp, cat_exo.eps, Dh=geom.Dh_tube)
@@ -575,17 +665,26 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         if isobaric_shell:
             dP_endo = 0.0
         else:
-            mw_endo = sum(y_endo[i] * MW[species_shell[i]] for i in range(len_endo))
-            rho_endo = (P_endo * mw_endo) / (R_GAS * T_endo)
-            u_endo = (F_endo_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
-            dP_endo = calc_ergun_dp(u_endo, rho_endo, trans.mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+            Z_endo, mu_endo, mw_endo = _calc_shell_thermo_ergun_props(
+                T_endo, P_endo, F_endo, y_endo, species_shell, is_real_eos
+            )
+            rho_endo = (P_endo * mw_endo) / (Z_endo * R_GAS * T_endo)
+            u_endo = (Z_endo * F_endo_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
+            dP_endo = calc_ergun_dp(u_endo, rho_endo, mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
 
         return np.concatenate([dF_exo, dF_endo, [dT_exo, dT_endo, dP_exo, dP_endo]])
 
+    co_events = [make_event_pressure_collapse(_PRESSURE_COLLAPSE_PA, state_idx=9+len_endo)]
+    if not isobaric_shell:
+        co_events.append(make_event_pressure_collapse(_PRESSURE_COLLAPSE_PA, state_idx=10+len_endo))
+
     sol = solve_ivp(
         odes_co, (0.0, geom.L), S0, t_eval=z_eval, method='Radau',
-        rtol=sol_cfg.rtol, atol=sol_cfg.atol
+        rtol=sol_cfg.rtol, atol=sol_cfg.atol, events=co_events
     )
+    sol.pressure_collapsed = _did_event_trigger(sol)
+    sol.success = bool(sol.success and not sol.pressure_collapsed)
+    sol.use_real_gas_eos = is_real_eos
 
     # Post-calculate exact wall heat flux along z
     n_pts = len(sol.t)
@@ -625,7 +724,7 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
     T_centerline_arr = sol.y[7+len_endo, :] + (q_vol_arr * (R_in ** 2)) / (8.0 * k_er_arr)
     sol.q_vol_arr = FluxArray(q_vol_arr, z_grid=sol.t)
     sol.T_centerline_arr = FluxArray(T_centerline_arr, z_grid=sol.t)
-    sol.P_shell_out = float(sol.y[10+len_endo, -1] / 1e5)
+    sol.P_shell_out = float(sol.y[10+len_endo, -1] / 1e5) if n_pts > 0 else float(P_endo_0 / 1e5)
 
     # Check clamp count on accepted trajectory
     sol.clamp_violations = int(
@@ -637,6 +736,16 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
     return sol
 
 
+def _eval_profiles_on_grid(t_src: np.ndarray, y_src: np.ndarray, z_grid: np.ndarray) -> np.ndarray:
+    """Resample IVP trajectory cleanly onto z_grid even if an event halted integration early."""
+    if len(t_src) == len(z_grid) and np.allclose(t_src, z_grid, atol=1e-12):
+        return y_src
+    out = np.zeros((y_src.shape[0], len(z_grid)), dtype=float)
+    for k in range(y_src.shape[0]):
+        out[k, :] = np.interp(z_grid, t_src, y_src[k, :], left=y_src[k, 0], right=y_src[k, -1])
+    return out
+
+
 def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo: CatalystBedConfig,
                          trans: TransportConfig, sol_cfg: SolverConfig,
                          y_exo_0: np.ndarray, T_exo_0: float, P_exo_0: float, F_exo_total_0: float,
@@ -644,16 +753,21 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
                          kinetics_mode: str = "production_vbf", cross_check_bvp: bool = False,
                          use_dynamic_thiele: bool = False,
                          ho_factor: float = 1.0,
-                         full_fugacity_vbf: bool = False) -> tuple[object, dict]:
+                         full_fugacity_vbf: bool = False,
+                         use_real_gas_eos: bool | None = None,
+                         full_fugacity_shell: bool = False,
+                         isobaric_shell: bool = False) -> tuple[object, dict]:
     """
     Solves Counter-Current TCR (Two-Point BVP) via Under-Relaxed Picard Fixed-Point Iteration.
+    - Uses C^1 monotone PchipInterpolator for cross-stream axial coupling inside Radau IIA.
     - Tube integrates forward from z = 0 to L given interpolated shell fields.
     - Shell integrates along physical flow path from z = L to 0 given interpolated tube fields.
-    - Local U(z) evaluated from local interpolated states of both streams (Q_wall_tube == Q_wall_shell).
-    - Checks dual convergence on both temperature and molar flows.
+    - Checks triple convergence on R_T, R_F, and R_P (re-checked after unrelaxed synchronization pass).
     """
+    is_real_eos = _resolve_eos_flag(use_real_gas_eos)
     z_points = sol_cfg.z_points
     z_grid = np.linspace(0.0, geom.L, z_points)
+    xi_grid = np.linspace(0.0, geom.L, z_points)
     len_endo = len(y_endo_0)
     species_shell = SPECIES_SHELL[:len_endo]
 
@@ -664,34 +778,35 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
 
     F_exo_init = y_exo_0 * F_exo_total_0
     F_endo_init = y_endo_0 * F_endo_total_0
+    S0_tube = np.concatenate([F_exo_init, [T_exo_0, P_exo_0]])
+    S0_shell = np.concatenate([F_endo_init, [T_endo_0, P_endo_0]])
 
-    sol_tube = None
-    F_shell_new = None
-    T_shell_new = None
-    P_shell_new = None
-    converged = False
-    iterations_run = 0
-    final_res_T = 0.0
-    final_res_F = 0.0
+    tol_T = getattr(sol_cfg, 'picard_tol_T', 1e-3)
+    tol_F = getattr(sol_cfg, 'picard_tol_F', 1e-5)
+    tol_P = getattr(sol_cfg, 'picard_tol_P', 1.0)
+    alpha = sol_cfg.picard_alpha
 
-    for it in range(sol_cfg.picard_max_iter):
-        iterations_run = it + 1
+    ev_p_tube = make_event_pressure_collapse(_PRESSURE_COLLAPSE_PA, state_idx=8)
+    ev_p_shell = make_event_pressure_collapse(_PRESSURE_COLLAPSE_PA, state_idx=len_endo+1)
 
-        # ── Step 1: Integrate Tube Forward (z = 0 -> L) ──
+    def _run_coupled_sweep(T_s_arr: np.ndarray, P_s_arr: np.ndarray, F_s_arr: np.ndarray):
+        T_s_itp = PchipInterpolator(z_grid, T_s_arr)
+        P_s_itp = PchipInterpolator(z_grid, P_s_arr)
+        F_s_itps = [PchipInterpolator(z_grid, F_s_arr[k, :]) for k in range(len_endo)]
+
         def ode_tube(z, S_t):
+            z_clamped = float(np.clip(z, 0.0, geom.L))
             F_exo = np.maximum(S_t[0:7], 1e-15)
             T_exo = max(S_t[7], 200.0)
             P_exo = max(S_t[8], 1e4)
 
-            F_tot = np.sum(F_exo)
+            F_tot = float(np.sum(F_exo))
             y_exo = F_exo / F_tot
 
-            # Interpolate local shell state at coordinate z
-            T_s = float(np.interp(z, z_grid, T_shell_prof))
-            P_s = float(np.interp(z, z_grid, P_shell_prof))
-            F_s = np.array([float(np.interp(z, z_grid, F_shell_prof[k, :])) for k in range(len_endo)])
+            T_s = float(T_s_itp(z_clamped))
+            P_s = max(float(P_s_itp(z_clamped)), 1e4)
+            F_s = np.maximum(np.array([float(itp(z_clamped)) for itp in F_s_itps]), 0.0)
 
-            # Local U(z) from local states
             U_local = calc_U_tcr(T_exo, P_exo, F_exo, SPECIES_TUBE,
                                  T_s, P_s, F_s, species_shell,
                                  geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
@@ -701,10 +816,13 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
                 r_meoh, r_rwgs, dH_meoh, dH_rwgs = calc_tube_kinetics_radial_quadrature(
                     T_exo, P_exo, y_exo, cat_exo, geom, kinetics_mode="production_vbf",
                     use_dynamic_thiele=use_dynamic_thiele, trans=trans,
-                    F_exo_tot=F_tot, Q_wall=Q_wall, full_fugacity_vbf=full_fugacity_vbf
+                    F_exo_tot=F_tot, Q_wall=Q_wall,
+                    full_fugacity_vbf=full_fugacity_vbf, use_real_gas_eos=is_real_eos,
                 )
             else:
-                r1, r2, r3 = kinetics_graaf_benchmark(T_exo, P_exo, y_exo, cat_exo.eta)
+                r1, r2, r3 = kinetics_graaf_benchmark(
+                    T_exo, P_exo, y_exo, cat_exo.eta, use_real_gas_eos=is_real_eos
+                )
                 r_meoh = r1 + r3
                 r_rwgs = r2 - r1
                 dH_meoh = calc_dH_rxn_meoh(T_exo)
@@ -717,34 +835,32 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
             dF[3] = geom.A_tube * cat_exo.rho_b * (r_meoh)
             dF[4] = geom.A_tube * cat_exo.rho_b * (r_meoh + r_rwgs)
 
-            FCp = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
-            Q_rxn = geom.A_tube * cat_exo.rho_b * ((-dH_meoh) * r_meoh + (-dH_rwgs) * r_rwgs)
+            FCp, dH_meoh_eff, dH_rwgs_eff, Z_exo = _compute_tube_thermo_real_gas(
+                T_exo, P_exo, F_exo, y_exo, dH_meoh, dH_rwgs, is_real_eos
+            )
+            Q_rxn = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
             dT = (Q_rxn - Q_wall) / max(FCp, 1e-3)
 
             mw_exo = sum(y_exo[i] * MW[SPECIES_TUBE[i]] for i in range(7))
-            if is_use_real_gas_eos():
-                Z_exo = calc_compressibility_factor_pr(T_exo, P_exo, y_exo, species_list=SPECIES_TUBE)
-            else:
-                Z_exo = 1.0
             rho_g = (P_exo * mw_exo) / (Z_exo * R_GAS * T_exo)
             u_s = (Z_exo * F_tot * R_GAS * T_exo) / (P_exo * geom.A_tube)
             dP = calc_ergun_dp(u_s, rho_g, trans.mu_exo, cat_exo.dp, cat_exo.eps, Dh=geom.Dh_tube)
 
             return np.concatenate([dF, [dT, dP]])
 
-        S0_tube = np.concatenate([F_exo_init, [T_exo_0, P_exo_0]])
-        sol_tube = solve_ivp(
+        sol_t = solve_ivp(
             ode_tube, (0.0, geom.L), S0_tube, t_eval=z_grid,
-            method='Radau', rtol=sol_cfg.rtol, atol=sol_cfg.atol
+            method='Radau', rtol=sol_cfg.rtol, atol=sol_cfg.atol, events=[ev_p_tube]
         )
+        t_collapsed = _did_event_trigger(sol_t)
+        y_tube_grid = _eval_profiles_on_grid(sol_t.t, sol_t.y, z_grid)
 
-        T_tube_prof = sol_tube.y[7, :]
-        P_tube_prof = sol_tube.y[8, :]
-        F_tube_prof = sol_tube.y[0:7, :]
+        T_t_itp = PchipInterpolator(z_grid, y_tube_grid[7, :])
+        P_t_itp = PchipInterpolator(z_grid, y_tube_grid[8, :])
+        F_t_itps = [PchipInterpolator(z_grid, y_tube_grid[k, :]) for k in range(7)]
 
-        # ── Step 2: Integrate Shell Backward along Flow (xi = 0 -> L, z = L - xi) ──
         def ode_shell(xi, S_s):
-            z_act = geom.L - xi
+            z_act = float(np.clip(geom.L - xi, 0.0, geom.L))
             raw_F_CH = float(S_s[0])
             F_endo = np.maximum(S_s[0:len_endo], 0.0)
             T_endo = max(S_s[len_endo], 200.0)
@@ -755,129 +871,147 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
             if raw_F_CH <= 0.0:
                 y_endo[0] = 0.0
 
-            # Interpolate local tube state at coordinate z_act
-            T_t = float(np.interp(z_act, z_grid, T_tube_prof))
-            P_t = float(np.interp(z_act, z_grid, P_tube_prof))
-            F_t = np.array([float(np.interp(z_act, z_grid, F_tube_prof[k, :])) for k in range(7)])
+            T_t = float(T_t_itp(z_act))
+            P_t = max(float(P_t_itp(z_act)), 1e4)
+            F_t = np.maximum(np.array([float(itp(z_act)) for itp in F_t_itps]), 1e-15)
 
             if kinetics_mode == "production_vbf":
                 eff_eta_endo = "dynamic" if use_dynamic_thiele else cat_endo.eta
-                r_ch = kinetics_ch_production(T_endo, P_endo, y_endo, eta_endo=eff_eta_endo)
+                r_ch = kinetics_ch_production(
+                    T_endo, P_endo, y_endo, eta_endo=eff_eta_endo, rho_cat_endo=cat_endo.rho_b,
+                    use_real_gas_eos=is_real_eos, full_fugacity_shell=full_fugacity_shell,
+                )
             else:
-                r_ch = kinetics_itoh_benchmark(T_endo, P_endo, y_endo, mode="khademi_thermo", eta_endo=cat_endo.eta)
-
-            # Smooth turn-off as raw_F_CH -> 0 to prevent numerical overshoot below zero
-            if raw_F_CH <= 0.0 and r_ch > 0.0:
-                r_ch_eff = 0.0
-            elif raw_F_CH < 1e-7 and r_ch > 0.0:
-                u = max(raw_F_CH / 1e-7, 0.0)
-                r_ch_eff = (3.0 * (u ** 2) - 2.0 * (u ** 3)) * r_ch
-            else:
-                r_ch_eff = r_ch
+                r_ch = kinetics_itoh_benchmark(
+                    T_endo, P_endo, y_endo, mode="khademi_thermo", eta_endo=cat_endo.eta,
+                    rho_cat_endo=cat_endo.rho_b, use_real_gas_eos=is_real_eos,
+                    full_fugacity_shell=full_fugacity_shell,
+                )
 
             dH_ch = calc_dH_rxn_ch(T_endo)
 
             dF = np.zeros(len_endo)
-            dF[0] = geom.A_shell * cat_endo.rho_b * (-r_ch_eff)
-            dF[1] = geom.A_shell * cat_endo.rho_b * (r_ch_eff)
-            dF[2] = geom.A_shell * cat_endo.rho_b * (3.0 * r_ch_eff)
+            dF[0] = geom.A_shell * cat_endo.rho_b * (-r_ch)
+            dF[1] = geom.A_shell * cat_endo.rho_b * (r_ch)
+            dF[2] = geom.A_shell * cat_endo.rho_b * (3.0 * r_ch)
 
-            # Local U(z) evaluated from local states of both streams
             U_local = calc_U_tcr(T_t, P_t, F_t, SPECIES_TUBE,
                                  T_endo, P_endo, F_endo, species_shell,
                                  geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
             Q_wall = U_local * geom.a_H * (T_t - T_endo)
 
             FCp = sum(F_endo[i] * calc_cp_species(species_shell[i], T_endo) for i in range(len_endo))
-            Q_rxn = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch_eff
+            Q_rxn = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch
             dT = (Q_rxn + Q_wall) / max(FCp, 1e-3)
 
-            mw_endo = sum(y_endo[i] * MW[species_shell[i]] for i in range(len_endo))
-            rho_g = (P_endo * mw_endo) / (R_GAS * T_endo)
-            u_s = (F_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
-            dP = calc_ergun_dp(u_s, rho_g, trans.mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+            if isobaric_shell:
+                dP = 0.0
+            else:
+                Z_endo, mu_endo, mw_endo = _calc_shell_thermo_ergun_props(
+                    T_endo, P_endo, F_endo, y_endo, species_shell, is_real_eos
+                )
+                rho_g = (P_endo * mw_endo) / (Z_endo * R_GAS * T_endo)
+                u_s = (Z_endo * F_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
+                dP = calc_ergun_dp(u_s, rho_g, mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
 
             return np.concatenate([dF, [dT, dP]])
 
-        S0_shell = np.concatenate([F_endo_init, [T_endo_0, P_endo_0]])
-        xi_grid = np.linspace(0.0, geom.L, z_points)
-        sol_shell = solve_ivp(
+        shell_events = [] if isobaric_shell else [ev_p_shell]
+        sol_s = solve_ivp(
             ode_shell, (0.0, geom.L), S0_shell, t_eval=xi_grid,
-            method='Radau', rtol=sol_cfg.rtol, atol=sol_cfg.atol
+            method='Radau', rtol=sol_cfg.rtol, atol=sol_cfg.atol, events=shell_events
+        )
+        s_collapsed = _did_event_trigger(sol_s)
+        y_shell_xi = _eval_profiles_on_grid(sol_s.t, sol_s.y, xi_grid)
+        T_s_out = y_shell_xi[len_endo, :][::-1]
+        P_s_out = y_shell_xi[len_endo+1, :][::-1]
+        F_s_out = y_shell_xi[0:len_endo, :][:, ::-1]
+        collapsed = bool(t_collapsed or s_collapsed or (not sol_t.success) or (not sol_s.success))
+        return y_tube_grid, T_s_out, P_s_out, F_s_out, collapsed
+
+    y_tube_final = None
+    F_shell_new = None
+    T_shell_new = None
+    P_shell_new = None
+    converged = False
+    pressure_collapsed = False
+    iterations_run = 0
+    final_res_T = 0.0
+    final_res_F = 0.0
+    final_res_P = 0.0
+
+    for it in range(sol_cfg.picard_max_iter):
+        iterations_run = it + 1
+        y_tube_final, T_shell_new, P_shell_new, F_shell_new, sweep_bad = _run_coupled_sweep(
+            T_shell_prof, P_shell_prof, F_shell_prof
         )
 
-        # Invert backward solution to physical z-grid
-        T_shell_new = sol_shell.y[len_endo, :][::-1]
-        P_shell_new = sol_shell.y[len_endo+1, :][::-1]
-        F_shell_new = sol_shell.y[0:len_endo, :][:, ::-1]
-
-        # Triple convergence check: Temperature, Flow, and Pressure (ChatGPT §3.4)
         res_T = float(np.max(np.abs(T_shell_new - T_shell_prof)))
         res_F = float(np.max(np.abs(F_shell_new - F_shell_prof) / np.maximum(F_shell_prof, 1e-6)))
         res_P = float(np.max(np.abs(P_shell_new - P_shell_prof)))
 
-        final_res_T = res_T
-        final_res_F = res_F
-        final_res_P = res_P
+        final_res_T, final_res_F, final_res_P = res_T, res_F, res_P
 
-        tol_T = getattr(sol_cfg, 'picard_tol_T', 1e-3)
-        tol_F = getattr(sol_cfg, 'picard_tol_F', 1e-5)
-        tol_P = getattr(sol_cfg, 'picard_tol_P', 1.0)  # R_P < 1.0 Pa
-
-        if res_T < tol_T and res_F < tol_F and res_P < tol_P:
-            converged = True
+        if sweep_bad:
+            pressure_collapsed = True
+            converged = False
             break
 
-        alpha = sol_cfg.picard_alpha
+        if res_T < tol_T and res_F < tol_F and res_P < tol_P:
+            # Verify an unrelaxed (alpha = 1.0) synchronized sweep BEFORE declaring convergence
+            T_sync_in = T_shell_new.copy()
+            P_sync_in = P_shell_new.copy()
+            F_sync_in = F_shell_new.copy()
+            y_tube_sync, T_shell_sync, P_shell_sync, F_shell_sync, sync_bad = _run_coupled_sweep(
+                T_sync_in, P_sync_in, F_sync_in
+            )
+            sync_res_T = float(np.max(np.abs(T_shell_sync - T_sync_in)))
+            sync_res_F = float(np.max(np.abs(F_shell_sync - F_sync_in) / np.maximum(F_sync_in, 1e-6)))
+            sync_res_P = float(np.max(np.abs(P_shell_sync - P_sync_in)))
+
+            y_tube_final = y_tube_sync
+            T_shell_new, P_shell_new, F_shell_new = T_shell_sync, P_shell_sync, F_shell_sync
+            final_res_T, final_res_F, final_res_P = sync_res_T, sync_res_F, sync_res_P
+
+            if sync_bad:
+                pressure_collapsed = True
+                converged = False
+                break
+
+            if final_res_T <= tol_T and final_res_F <= tol_F and final_res_P <= tol_P:
+                converged = True
+                break
+
+            # Unrelaxed jump still exceeded tolerances: continue damped Picard from T_sync_in/T_shell_sync
+            T_shell_prof = alpha * T_shell_sync + (1.0 - alpha) * T_sync_in
+            P_shell_prof = alpha * P_shell_sync + (1.0 - alpha) * P_sync_in
+            F_shell_prof = alpha * F_shell_sync + (1.0 - alpha) * F_sync_in
+            continue
+
         T_shell_prof = alpha * T_shell_new + (1.0 - alpha) * T_shell_prof
         P_shell_prof = alpha * P_shell_new + (1.0 - alpha) * P_shell_prof
         F_shell_prof = alpha * F_shell_new + (1.0 - alpha) * F_shell_prof
 
-    if converged:
-        # Final unrelaxed synchronized pass (ChatGPT §3.4)
-        # Execute one final forward tube pass and backward shell pass with alpha = 1.0
-        T_shell_prof = T_shell_new.copy()
-        P_shell_prof = P_shell_new.copy()
-        F_shell_prof = F_shell_new.copy()
-
-        sol_tube = solve_ivp(
-            ode_tube, (0.0, geom.L), S0_tube, t_eval=z_grid,
-            method='Radau', rtol=sol_cfg.rtol, atol=sol_cfg.atol
+    if not converged and not pressure_collapsed:
+        print(
+            f"  [!] Picard iteration reached max iterations ({sol_cfg.picard_max_iter}). "
+            f"Residual T: {final_res_T:.2e}, F: {final_res_F:.2e}, P: {final_res_P:.2e}"
         )
-        T_tube_prof = sol_tube.y[7, :]
-        P_tube_prof = sol_tube.y[8, :]
-        F_tube_prof = sol_tube.y[0:7, :]
 
-        sol_shell = solve_ivp(
-            ode_shell, (0.0, geom.L), S0_shell, t_eval=xi_grid,
-            method='Radau', rtol=sol_cfg.rtol, atol=sol_cfg.atol
-        )
-        T_shell_final = sol_shell.y[len_endo, :][::-1]
-        P_shell_final = sol_shell.y[len_endo+1, :][::-1]
-        F_shell_final = sol_shell.y[0:len_endo, :][:, ::-1]
-
-        final_res_T = float(np.max(np.abs(T_shell_final - T_shell_prof)))
-        final_res_F = float(np.max(np.abs(F_shell_final - F_shell_prof) / np.maximum(F_shell_prof, 1e-6)))
-        final_res_P = float(np.max(np.abs(P_shell_final - P_shell_prof)))
-
-        T_shell_new = T_shell_final
-        P_shell_new = P_shell_final
-        F_shell_new = F_shell_final
-    else:
-        print(f"  ⚠ Picard iteration reached max iterations ({sol_cfg.picard_max_iter}). Residual T: {final_res_T:.2e}, P: {final_res_P:.2e}")
-
-    # Build unblended final solution object
+    # Build paired final solution object
     sol_final = CounterSolution()
     sol_final.t = z_grid
-    # Structure: F_exo (7), F_endo (len_endo), T_exo, T_endo, P_exo, P_endo
     total_states = 7 + len_endo + 4
     sol_final.y = np.zeros((total_states, z_points))
-    sol_final.y[0:7, :] = sol_tube.y[0:7, :]
+    sol_final.y[0:7, :] = y_tube_final[0:7, :]
     sol_final.y[7:7+len_endo, :] = F_shell_new
-    sol_final.y[7+len_endo, :] = sol_tube.y[7, :]
+    sol_final.y[7+len_endo, :] = y_tube_final[7, :]
     sol_final.y[8+len_endo, :] = T_shell_new
-    sol_final.y[9+len_endo, :] = sol_tube.y[8, :]
+    sol_final.y[9+len_endo, :] = y_tube_final[8, :]
     sol_final.y[10+len_endo, :] = P_shell_new
+    sol_final.success = bool(converged and not pressure_collapsed)
+    sol_final.pressure_collapsed = bool(pressure_collapsed)
+    sol_final.use_real_gas_eos = is_real_eos
 
     # Evaluate exact wall heat flux profile with machine precision equality
     Q_wall_arr = np.zeros(z_points)
@@ -927,6 +1061,7 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
 
     info = {
         'converged': converged,
+        'pressure_collapsed': pressure_collapsed,
         'iterations': iterations_run,
         'final_res_T': final_res_T,
         'final_res_F': final_res_F,
@@ -939,7 +1074,7 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
         'max_relative_deviation': None
     }
 
-    if cross_check_bvp:
+    if cross_check_bvp and converged and not pressure_collapsed:
         cross_res = cross_check_countercurrent_bvp(
             sol_final, geom, cat_exo, cat_endo, trans,
             y_exo_0, T_exo_0, P_exo_0, F_exo_total_0,
@@ -947,7 +1082,9 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
             kinetics_mode=kinetics_mode,
             use_dynamic_thiele=use_dynamic_thiele,
             ho_factor=ho_factor,
-            full_fugacity_vbf=full_fugacity_vbf
+            full_fugacity_vbf=full_fugacity_vbf,
+            use_real_gas_eos=is_real_eos,
+            full_fugacity_shell=full_fugacity_shell,
         )
         info['bvp_cross_check'] = cross_res
         info['max_relative_deviation'] = cross_res['max_rel_deviation']

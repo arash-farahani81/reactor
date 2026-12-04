@@ -834,4 +834,183 @@ def test_t22_nist_cp_c6_kirchhoff():
             assert abs(dh_prime - dcpr) < 1e-7 * max(1.0, abs(dcpr))
 
 
+def test_t23_kinetics_edge_cases_and_reversibility(cfg):
+    """
+    T23: Verify zero-H2 cyclohexane boundary (no spurious benzene hydrogenation),
+    microscopic reversibility across y_CH in [1e-7, 0.5], finite Graaf rates at y_H2=y_H2O=0,
+    and Graaf benchmark dispatch in calc_thiele_tube (Phi < 2.5).
+    """
+    from tcr.kinetics import (
+        kinetics_ch_production, kinetics_itoh_benchmark,
+        kinetics_graaf_benchmark, calc_thiele_tube, calc_thiele_shell
+    )
+    from tcr.thermo import calc_kp_dehydrogenation
+
+    # 1. Zero-H2 boundary: y_H2=0, y_B>0, y_CH=0 -> strictly r_ch == 0.0
+    y_no_h2 = np.array([0.0, 0.5, 0.0, 0.5])
+    assert kinetics_ch_production(500.0, 2.5e5, y_no_h2, eta_endo=1.0, use_real_gas_eos=False) == 0.0
+    assert kinetics_itoh_benchmark(500.0, 2.5e5, y_no_h2, mode="khademi_thermo", eta_endo=1.0, use_real_gas_eos=False) == 0.0
+
+    # 2. Exact microscopic reversibility across y_CH in [1e-7, 0.5] (including < 1e-6!)
+    T_eq = 500.0
+    P_bar = 2.5
+    P_Pa = P_bar * 1e5
+    Kp_bar3 = calc_kp_dehydrogenation(T_eq, use_real_gas_eos=False)
+    for y_ch_eq in [1e-7, 5e-7, 1e-4, 0.05, 0.5]:
+        y_h2_eq = 0.25
+        y_b_eq = Kp_bar3 * y_ch_eq / ((P_bar ** 3) * (y_h2_eq ** 3))
+        y_ar_eq = max(1.0 - y_ch_eq - y_b_eq - y_h2_eq, 0.0)
+        y_eq = np.array([y_ch_eq, y_b_eq, y_h2_eq, y_ar_eq], dtype=float)
+        y_eq /= np.sum(y_eq)
+        # Recompute exact y_ch satisfying equilibrium after normalization
+        y_eq[0] = (y_eq[1] * (y_eq[2] ** 3) * (P_bar ** 3)) / Kp_bar3
+        y_eq /= np.sum(y_eq)
+        r_eq = kinetics_ch_production(T_eq, P_Pa, y_eq, eta_endo=1.0, use_real_gas_eos=False)
+        assert abs(r_eq) < 1e-13, f"Microscopic reversibility violated at y_CH={y_ch_eq}: r_eq={r_eq}"
+
+    # 3. Graaf at y_H2=0, y_H2O=0 stays finite (no -1e20 blowup) & honors use_real_gas_eos
+    y_graaf_zero = np.array([0.0, 0.10, 0.10, 0.05, 0.0, 0.50, 0.25])
+    r1_z, r2_z, r3_z = kinetics_graaf_benchmark(503.15, 76.98e5, y_graaf_zero, eta_exo=1.0, use_real_gas_eos=False)
+    assert all(np.isfinite(v) and abs(v) < 1e-6 for v in (r1_z, r2_z, r3_z))
+
+    r_gr_ig = kinetics_graaf_benchmark(503.15, 76.98e5, cfg.feed_tube_bench.y0, eta_exo=1.0, use_real_gas_eos=False)
+    r_gr_rg = kinetics_graaf_benchmark(503.15, 76.98e5, cfg.feed_tube_bench.y0, eta_exo=1.0, use_real_gas_eos=True)
+    assert r_gr_ig != r_gr_rg
+
+    # 4. calc_thiele_tube(..., kinetics_mode="benchmark_graaf") uses Graaf rates (Phi < 2.5) & shell Deff = 1e-7
+    phi_gr, eta_gr = calc_thiele_tube(
+        503.15, cfg.feed_tube_bench.P0, cfg.feed_tube_bench.y0,
+        dp=cfg.cat_tube.dp, rho_b=cfg.cat_tube.rho_b, eps=cfg.cat_tube.eps,
+        kinetics_mode="benchmark_graaf", use_real_gas_eos=False
+    )
+    assert 0.0 < phi_gr < 2.5 and 0.5 < eta_gr <= 1.0, f"Unexpected Graaf Thiele Phi={phi_gr}, eta={eta_gr}"
+
+    phi_sh_rev, _ = calc_thiele_shell(
+        450.0, 2.5e5, np.array([0.05, 0.45, 0.50, 0.0]),
+        dp=cfg.cat_shell.dp, rho_b=cfg.cat_shell.rho_b, eps=cfg.cat_shell.eps,
+        use_real_gas_eos=False
+    )
+    assert phi_sh_rev > 0.0, "Reverse-rate abs(r_obs) Thiele guard failed"
+
+
+def test_t24_solvers_real_gas_enthalpy_events_and_picard(cfg, geom):
+    """
+    T24: Verify real-gas energy balance closure (< 0.05% incl. H_dep), terminal pressure-collapse
+    event halting before negative pressures, and strict Counter-Current Picard dual tolerance check.
+    """
+    from tcr.thermo import is_use_real_gas_eos
+
+    # 1. Real-gas CMR closes First-Law enthalpy balance (including H_dep) to < 0.05%
+    eos_before = is_use_real_gas_eos()
+    sol_rg = solve_conventional(
+        geom, cfg.cat_tube, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf",
+        use_dynamic_thiele=False, use_real_gas_eos=True
+    )
+    assert is_use_real_gas_eos() == eos_before
+    assert sol_rg.success and not sol_rg.pressure_collapsed
+    m_rg = evaluate_run_metrics(
+        sol_rg, geom, mode="conventional", is_conventional=True,
+        cat_tube=cfg.cat_tube, trans=cfg.transport, use_real_gas_eos=True
+    )
+    assert m_rg["enthalpy_err_tube_pct"] < 0.05, f"Real-gas closure err {m_rg['enthalpy_err_tube_pct']:.4f}%"
+
+    # 2. Pressure collapse event fires cleanly BEFORE negative pressure (1.013 bar Khademi flow, non-isobaric)
+    sol_collapse = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell_bench.y0, 423.0, 1.01325e5, 0.111,
+        kinetics_mode="production_vbf", isobaric_shell=False, use_real_gas_eos=False
+    )
+    assert sol_collapse.pressure_collapsed is True and sol_collapse.success is False
+    assert float(np.min(sol_collapse.y[14, :])) >= 1.4e4, "Pressure dropped below collapse threshold!"
+
+    # 3. Counter-Current Picard strict convergence check (non-converged when max_iter=2)
+    sol_cfg_short = copy.deepcopy(cfg.solver)
+    sol_cfg_short.picard_max_iter = 2
+    sol_short, info_short = solve_countercurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, sol_cfg_short,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
+        kinetics_mode="production_vbf", use_real_gas_eos=False
+    )
+    assert info_short["converged"] is False and sol_short.success is False
+
+    # Converged baseline satisfies BOTH R_T <= tol_T AND R_F <= tol_F
+    sol_conv, info_conv = solve_countercurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
+        kinetics_mode="production_vbf", use_real_gas_eos=False
+    )
+    assert info_conv["converged"] is True and sol_conv.success is True
+    assert info_conv["final_res_T"] <= cfg.solver.picard_tol_T
+    assert info_conv["final_res_F"] <= cfg.solver.picard_tol_F
+
+
+def test_t25_pta_pinch_flash_and_iapws_asme(cfg, geom):
+    """
+    T25: Verify Rachford-Rice F_noncond == 0 stability, PTA pinch First/Second-Law consistency,
+    invalid mode ValueError, and IAPWS-95 Psat(523.48 K) == 39.99 bar CMR operating hoop stress.
+    """
+    from tcr.metrics import (
+        calc_downstream_separation_and_duties, calc_pinch_pta,
+        calc_water_psat_bar
+    )
+
+    # 1. Invalid mode raises ValueError
+    sol_cmr = solve_conventional(
+        geom, cfg.cat_tube, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        T_coolant=523.48, kinetics_mode="production_vbf", use_real_gas_eos=False
+    )
+    with pytest.raises(ValueError):
+        evaluate_run_metrics(sol_cmr, geom, mode="invalid_mode", is_conventional=False)
+
+    # 2. IAPWS-95 Psat(523.48 K) == 39.99 bar (< 0.2 bar) & CMR operating hoop stress ~ 37.1 MPa
+    p_sat = calc_water_psat_bar(523.48)
+    assert abs(p_sat - 39.99) < 0.2, f"Expected ~39.99 bar, got {p_sat:.4f} bar"
+    m_cmr = evaluate_run_metrics(
+        sol_cmr, geom, mode="conventional", is_conventional=True,
+        cat_tube=cfg.cat_tube, trans=cfg.transport
+    )
+    assert abs(m_cmr["hoop_stress_operating_MPa"] - 37.09) < 0.3, (
+        f"Unexpected CMR operating hoop stress: {m_cmr['hoop_stress_operating_MPa']}"
+    )
+
+    # 3. Co-Current TCR duties: PTA First-Law & Second-Law verification + F_noncond==0 flash guard
+    sol_co = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
+        kinetics_mode="production_vbf", use_real_gas_eos=False
+    )
+    duties = calc_downstream_separation_and_duties(sol_co, geom, mode="cocurrent", is_conventional=False)
+    assert abs(duties["pinch_T_hot_K"] - duties["pinch_T_cold_K"] - 15.0) < 1e-9
+    assert abs(
+        duties["Q_flash_pinched_MW"] - max(duties["Q_flash_unpinched_MW"] - duties["fehe_recovered_MW"], 0.0)
+    ) < 1e-12
+    assert duties["T_bp_CH_K"] > 380.0 and duties["delta_H_vap_CH_kJ_mol"] < 29.0
+
+    # Synthetic zero non-condensable flash check (subcooled C6 liquid, beta == 0 without brentq crash)
+    sol_sub = copy.deepcopy(sol_co)
+    sol_sub.y[7:11, -1] = np.array([0.030, 0.010, 0.0, 0.0])
+    duties_sub = calc_downstream_separation_and_duties(sol_sub, geom, mode="cocurrent", is_conventional=False)
+    assert duties_sub["shell_flash_c6_vapor_slip_pct"] == 0.0
+
+    # Direct Second-Law PTA check on plateau boiling + cooling stream
+    pta = calc_pinch_pta(
+        hot_streams=[{'T_in': 500.0, 'T_out': 308.15, 'FCp': 20.0}],
+        cold_streams=[
+            {'T_in': 298.15, 'T_out': 390.0, 'FCp': 10.0},
+            {'T_in': 390.0, 'T_out': 390.0, 'Q_lat': 1500.0},
+            {'T_in': 390.0, 'T_out': 485.0, 'FCp': 12.0},
+        ],
+        dT_min=15.0,
+    )
+    assert pta["min_cascade_after_pinch_W"] >= -1e-9
+    assert abs((pta["Q_hot_total_W"] - pta["Q_C_min_W"]) - (pta["Q_cold_total_W"] - pta["Q_H_min_W"])) < 1e-9
+
+
 
