@@ -182,8 +182,8 @@ solver:
 optimization:
   seed: 42
   seeds: [42, 101, 777]
-  pop_size: 36
-  n_gen: 20
+  pop_size: 80
+  n_gen: 60
   pop_size_counter: 16
   n_gen_counter: 10
   bounds:

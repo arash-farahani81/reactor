@@ -23,7 +23,7 @@ from tcr.config import load_config, CatalystBedConfig
 from tcr.geometry import ReactorGeometry
 from tcr.solvers import solve_conventional, solve_cocurrent, solve_countercurrent
 from tcr.metrics import evaluate_run_metrics
-from tcr.optimize import optimize_cmr, run_nsga2_tcr
+from tcr.optimize import optimize_cmr, run_nsga2_tcr, audit_countercurrent_feasibility, _build_shell_feed
 from tcr.benchmark import run_khademi_benchmark, run_otp_and_eos_audit
 from tcr.plots import (
     plot_reactor_schematic, plot_multiphysics_profiles, plot_pareto_frontier,
@@ -42,6 +42,8 @@ def main():
     cfg = load_config("config.yaml")
     geom = ReactorGeometry(cfg.geometry)
 
+    is_real_eos = bool(cfg.use_real_gas_eos)
+
     # ──────────────────────────────────────────────────────────────────────────
     # Step 1: Conventional Reactor Baseline (CMR)
     # ──────────────────────────────────────────────────────────────────────────
@@ -51,11 +53,12 @@ def main():
         geom, cfg.cat_tube, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf",
-        use_dynamic_thiele=cfg.use_dynamic_thiele
+        use_dynamic_thiele=cfg.use_dynamic_thiele, use_real_gas_eos=is_real_eos
     )
     res_cmr_base = evaluate_run_metrics(
         sol_cmr_base, geom, mode="conventional", is_conventional=True,
-        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+        use_real_gas_eos=is_real_eos
     )
     print(f"  ✓ CMR Baseline solved in {time.time()-t0:.2f}s | MeOH Yield: {res_cmr_base['yield_khademi_eq28']:.2f}% | "
           f"Rate: {res_cmr_base['MeOH_rate_net_plant']:.2f} mol/s ({res_cmr_base['daily_meoh_ton']:.2f} t/d) | "
@@ -66,7 +69,7 @@ def main():
     # ──────────────────────────────────────────────────────────────────────────
     print("\n[2/7] Optimizing Conventional Reactor (CMR) over (T_exo_0, T_coolant)...")
     t0 = time.time()
-    res_cmr_opt = optimize_cmr(cfg)
+    res_cmr_opt = optimize_cmr(cfg, use_real_gas_eos=is_real_eos)
     print(f"  ✓ CMR Optimized solved in {time.time()-t0:.2f}s | Optimal T_in: {res_cmr_opt['T_exo_0']:.1f} K, T_cool: {res_cmr_opt['T_coolant']:.1f} K | "
           f"MeOH Yield: {res_cmr_opt['yield_khademi_eq28']:.2f}% | Rate: {res_cmr_opt['MeOH_rate_net_plant']:.2f} mol/s | "
           f"T_max: {res_cmr_opt['T_max_exo']:.1f} K | Steam Credit: {res_cmr_opt['cmr_steam_credit_MW']:.2f} MW")
@@ -80,11 +83,13 @@ def main():
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
     )
     res_co_base = evaluate_run_metrics(
         sol_co_base, geom, mode="cocurrent",
-        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+        use_real_gas_eos=is_real_eos
     )
     print(f"  ✓ TCR Co-Current solved in {time.time()-t0:.2f}s | MeOH Yield: {res_co_base['yield_khademi_eq28']:.2f}% | "
           f"CH Conv: {res_co_base['X_CH']:.2f}% | Benzene: {res_co_base['Benzene_rate_plant']:.2f} mol/s | H2: {res_co_base['H2_rate_plant']:.2f} mol/s | "
@@ -99,11 +104,13 @@ def main():
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
     )
     res_ct_base = evaluate_run_metrics(
         sol_ct_base, geom, mode="countercurrent",
-        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+        use_real_gas_eos=is_real_eos
     )
     res_ct_base['picard_iterations'] = int(ct_info['iterations'])
     print(f"  ✓ TCR Counter-Current converged in {time.time()-t0:.2f}s ({ct_info['iterations']} iters, res_T: {ct_info['final_res_T']:.2e}) | "
@@ -111,10 +118,14 @@ def main():
           f"H2: {res_ct_base['H2_rate_plant']:.2f} mol/s | T_max: {res_ct_base['T_max_exo']:.1f} K | Lift Ratio: {res_ct_base['bed_lifting_ratio']:.2f}")
 
     # ──────────────────────────────────────────────────────────────────────────
-    # Step 5: NSGA-II Multi-Objective Optimization
+    # Step 5: NSGA-II Multi-Objective Optimization & Counter-Current Operability Audit
     # ──────────────────────────────────────────────────────────────────────────
-    print("\n[5/7] Executing NSGA-II Multi-Objective Pareto Optimization...")
+    print("\n[5/7] Executing 80x60 NSGA-II Multi-Objective Pareto Optimization...")
     opt_res = run_nsga2_tcr(cfg)
+    ct_feas_audit = audit_countercurrent_feasibility(cfg)
+    print(f"  ✓ Counter-Current Design-Box Audit: n_feasible={ct_feas_audit['n_feasible']}/{ct_feas_audit['n_points']}, "
+          f"sintering_breach={ct_feas_audit['n_sintering_breach']}, unconverged={ct_feas_audit['n_unconverged']}, "
+          f"extinguished={ct_feas_audit['n_extinguished']}, min_T_rad={ct_feas_audit['min_T_radial_max_K']}")
     knee_results = opt_res['knee_results']
     knee_vars = knee_results['decision_variables']
     print(f"  ✓ NSGA-II completed in {opt_res['opt_time_s']:.2f}s | Knee Point: T_exo={knee_vars['T_exo_0_K']:.1f} K, T_endo={knee_vars['T_endo_0_K']:.1f} K, "
@@ -124,28 +135,24 @@ def main():
           f"T_max: {knee_results['T_max_exo']:.1f} K (T_cl: {knee_results['T_centerline_max']:.1f} K, T_rad_max: {knee_results['T_radial_max']:.1f} K) | "
           f"Lift Ratio: {knee_results['bed_lifting_ratio']:.2f} (Hold-Down Grid: {knee_results['requires_hold_down_grid']})")
 
-    # Identify and evaluate the maximum-methanol extreme point of the primary NSGA-II Pareto front
+    # Identify and evaluate the maximum-methanol extreme point of the feasible NSGA-II Pareto front
     F_pareto_arr = np.atleast_2d(np.asarray(opt_res['F_pareto'], dtype=float))
     X_pareto_arr = np.atleast_2d(np.asarray(opt_res['X_pareto'], dtype=float))
-    valid_pareto_mask = (F_pareto_arr[:, 0] < 0.0) & (F_pareto_arr[:, 1] < 0.0) & (F_pareto_arr[:, 2] < 600.0)
-    F_pareto_valid = F_pareto_arr[valid_pareto_mask] if np.any(valid_pareto_mask) else F_pareto_arr
-    X_pareto_valid = X_pareto_arr[valid_pareto_mask] if np.any(valid_pareto_mask) else X_pareto_arr
-    idx_max_meoh = int(np.argmax(-F_pareto_valid[:, 0]))
-    x_max_meoh = X_pareto_valid[idx_max_meoh]
-    if len(x_max_meoh) > 4:
-        y_inert_max = float(x_max_meoh[4])
-        y_shell_max = np.array([max(0.95 - y_inert_max, 0.01), 0.0, 0.05, y_inert_max], dtype=float)
-    else:
-        y_shell_max = cfg.feed_shell.y0
+    idx_max_meoh = int(np.argmax(-F_pareto_arr[:, 0]))
+    x_max_meoh = X_pareto_arr[idx_max_meoh]
+    has_inert_var = 'y_inert_shell' in cfg.optimization.bounds
+    y_shell_max = _build_shell_feed(cfg, x_max_meoh, has_inert_var)
     sol_max_meoh = solve_cocurrent(
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, float(x_max_meoh[0]), cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         y_shell_max, float(x_max_meoh[1]), float(x_max_meoh[3]), float(x_max_meoh[2]),
-        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
     )
     res_max_meoh = evaluate_run_metrics(
         sol_max_meoh, geom, mode="cocurrent",
-        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+        use_real_gas_eos=is_real_eos
     )
     nsga2_pareto_max_meoh = {
         "yield_net_COx": float(res_max_meoh["yield_net_COx"]),
@@ -213,11 +220,13 @@ def main():
             geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
             cfg.feed_tube.y0, t_val, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
             cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+            use_real_gas_eos=is_real_eos
         )
         res_tmp = evaluate_run_metrics(
             sol_tmp, geom, mode="cocurrent",
-            cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+            cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+            use_real_gas_eos=is_real_eos
         )
         sens_results['T_exo_sweep']['X_CO2'].append(res_tmp['X_CO2'])
         sens_results['T_exo_sweep']['X_CH'].append(res_tmp['X_CH'])
@@ -228,11 +237,13 @@ def main():
             geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
             cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
             cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, f_val,
-            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+            use_real_gas_eos=is_real_eos
         )
         res_tmp = evaluate_run_metrics(
             sol_tmp, geom, mode="cocurrent",
-            cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+            cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+            use_real_gas_eos=is_real_eos
         )
         sens_results['F_endo_sweep']['X_CO2'].append(res_tmp['X_CO2'])
         sens_results['F_endo_sweep']['X_CH'].append(res_tmp['X_CH'])
@@ -245,11 +256,13 @@ def main():
             geom, cat_tmp, cfg.cat_shell, cfg.transport, cfg.solver,
             cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
             cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=False
+            kinetics_mode="production_vbf", use_dynamic_thiele=False,
+            use_real_gas_eos=is_real_eos
         )
         res_tmp = evaluate_run_metrics(
             sol_tmp, geom, mode="cocurrent",
-            cat_tube=cat_tmp, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+            cat_tube=cat_tmp, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+            use_real_gas_eos=is_real_eos
         )
         sens_results['eta_sweep']['X_CO2'].append(res_tmp['X_CO2'])
         sens_results['eta_sweep']['yield_meoh'].append(res_tmp['yield_net_COx'])
@@ -262,17 +275,18 @@ def main():
         })
 
     # Sweep 4: H2 co-feed comparison (pure cyclohexane y_H2=0.0 vs 5% co-feed y_H2=0.05)
-    # Proves zero singularity in rationalized Itoh kinetics when y_H2 = 0 (Critique Item 10)
     y_shell_pure = np.array([1.0, 0.0, 0.0, 0.0])
     sol_pure = solve_cocurrent(
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         y_shell_pure, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
     )
     res_pure = evaluate_run_metrics(
         sol_pure, geom, mode="cocurrent",
-        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+        use_real_gas_eos=is_real_eos
     )
     sens_results['h2_cofeed_comparison'] = {
         'pure_cyclohexane_yH2_0': {
@@ -292,7 +306,6 @@ def main():
     }
 
     # Sweep 5: Shell-side heat transfer coefficient sensitivity (ho_factor in [0.70, 1.00, 1.30])
-    # Evaluated at the NSGA-II TCR knee point (F_exo_0 locked at 0.640 mol/s, use_dynamic_thiele=False)
     ho_sensitivity_records = []
     knee_T_exo_0 = float(knee_vars['T_exo_0_K'])
     knee_T_endo_0 = float(knee_vars['T_endo_0_K'])
@@ -303,11 +316,13 @@ def main():
             geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
             cfg.feed_tube.y0, knee_T_exo_0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
             cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele, ho_factor=hf
+            kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+            ho_factor=hf, use_real_gas_eos=is_real_eos
         )
         res_ho = evaluate_run_metrics(
             sol_ho, geom, mode="cocurrent",
-            cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b
+            cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cfg.cat_shell.rho_b,
+            use_real_gas_eos=is_real_eos
         )
         ho_sensitivity_records.append({
             'ho_factor': float(hf),
@@ -331,14 +346,17 @@ def main():
         geom, cfg.cat_tube, cat_shell_wc, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, knee_T_exo_0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
     )
     res_wc = evaluate_run_metrics(
         sol_wc, geom, mode="cocurrent",
-        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cat_shell_wc.rho_b
+        cat_tube=cfg.cat_tube, trans=cfg.transport, rho_b_shell=cat_shell_wc.rho_b,
+        use_real_gas_eos=is_real_eos
     )
     rho_b_fixed_particle = float(cfg.cat_shell.rho_b * (1.0 - 0.45) / max(1.0 - cfg.cat_shell.eps, 1e-6))
     bed_weight_fixed_particle_bar = float(rho_b_fixed_particle * 9.80665 * geom.L / 1e5)
+    ratio_fixed_rho_p = float(res_wc['dP_shell'] / max(bed_weight_fixed_particle_bar, 1e-12))
     bed_lifting_wall_channeling = {
         "eps_bulk": float(cfg.cat_shell.eps),
         "dP_shell_eps_040_bar": float(knee_results['dP_shell']),
@@ -346,12 +364,12 @@ def main():
         "eps_wall_channeled": 0.45,
         "dP_shell_eps_045_bar": float(res_wc['dP_shell']),
         "bed_lifting_ratio_eps_045_fixed_rho_b": float(res_wc['bed_lifting_ratio']),
-        "bed_lifting_ratio_eps_045_fixed_rho_p": float(res_wc['dP_shell'] / max(bed_weight_fixed_particle_bar, 1e-12)),
-        "requires_hold_down_grid_eps_045": bool(res_wc['bed_lifting_ratio'] >= 0.85),
+        "bed_lifting_ratio_eps_045_fixed_rho_p": ratio_fixed_rho_p,
+        "requires_hold_down_grid_eps_045": bool(ratio_fixed_rho_p >= 0.85),
         "note": (
-            "Near-wall packing disruption in the 3.73 dp triangular-pitch annular gap elevates "
-            "effective voidage from 0.40 to ~0.45, reducing Ergun shell dP and bed-lifting ratio "
-            "and confirming that eps=0.40 gives a conservative upper bound on bed fluidization risk."
+            "Near-wall packing disruption elevates voidage from 0.40 to ~0.45; fixed-rho_p holds "
+            "particle skeletal density constant so bed weight scales with (1 - eps) and requires "
+            "a hold-down grid when bed_lifting_ratio_eps_045_fixed_rho_p >= 0.85."
         ),
     }
 
@@ -361,22 +379,27 @@ def main():
     sens_results_export['eta_sweep_series'] = sens_results['eta_sweep']
     sens_results_export['ho_sensitivity'] = ho_sensitivity_records
     sens_results_export['bed_lifting_wall_channeling'] = bed_lifting_wall_channeling
+    sens_results_export['wall_channeling_eps_045'] = bed_lifting_wall_channeling
 
     # ──────────────────────────────────────────────────────────────────────────
     # Step 7: Master Metrics Assembly, Plotting (600 DPI PNG + Vector PDF) & SSOT Export
     # ──────────────────────────────────────────────────────────────────────────
     print("\n[7/7] Generating All 6 Q1 Figures (600 DPI PNG + Vector PDF) & Serializing Deliverables...")
 
-    # Process thermal duties (baseline TCR, NOT knee_results)
-    process_duties = calc_process_thermal_duties(cfg, geom, res_co_base)
+    process_duties_base = calc_process_thermal_duties(cfg, geom, res_co_base)
+    process_duties_knee = calc_process_thermal_duties(cfg, geom, knee_results)
+    process_duties = dict(process_duties_base)
+    process_duties['basis'] = 'cocurrent_baseline'
+    process_duties['cocurrent_baseline'] = process_duties_base
+    process_duties['tcr_nsga2_optimum'] = process_duties_knee
 
-    # Canonical battery-limit energy accounting (First-Law energy qualities strictly separated:
-    # Heating duties in MW_th; cooling-water Q_flash_condenser_MW in MW_cw; PSA shaft work in MW_e.
-    # Cooling-water duty and electrical work are NEVER summed into net_external_thermal_duty_MW.)
+    # Canonical battery-limit energy accounting using exact PTA Pinch duties
     cmr_opt_syngas_MW = float(res_cmr_opt['syngas_preheat_duty_MW'])
     cmr_opt_steam_MW = float(res_cmr_opt['cmr_steam_credit_MW'])
     cmr_opt_net_heating_MW = float(cmr_opt_syngas_MW - cmr_opt_steam_MW)
     fehe_recovered_cmr_MW = float(res_cmr_opt['fehe_recovered_MW'])
+    cmr_flash_unpinched_MW = float(res_cmr_opt['Q_flash_unpinched_MW'])
+    cmr_flash_pinched_MW = float(res_cmr_opt['Q_flash_pinched_MW'])
     cmr_pinched_net_heating_MW = float((cmr_opt_syngas_MW - fehe_recovered_cmr_MW) - cmr_opt_steam_MW)
 
     tcr_knee_syngas_MW = float(knee_results['syngas_preheat_duty_MW'])
@@ -384,13 +407,17 @@ def main():
     tcr_knee_reboiler_MW = float(knee_results['Q_reboiler_sep_MW'])
     tcr_knee_net_heating_MW = float(tcr_knee_syngas_MW + tcr_knee_ch_preheat_MW + tcr_knee_reboiler_MW)
     fehe_recovered_tcr_MW = float(knee_results['fehe_recovered_MW'])
-    tcr_pinched_net_heating_MW = float((tcr_knee_syngas_MW - fehe_recovered_tcr_MW) + tcr_knee_ch_preheat_MW + tcr_knee_reboiler_MW)
+    tcr_flash_unpinched_MW = float(knee_results['Q_flash_unpinched_MW'])
+    tcr_flash_pinched_MW = float(knee_results['Q_flash_pinched_MW'])
+    tcr_pinched_net_heating_MW = float((tcr_knee_syngas_MW + tcr_knee_ch_preheat_MW - fehe_recovered_tcr_MW) + tcr_knee_reboiler_MW)
 
     battery_limit_energy = {
         "cmr_optimized": {
             "syngas_preheat_duty_MW": cmr_opt_syngas_MW,
             "cmr_steam_credit_MW": cmr_opt_steam_MW,
-            "Q_flash_condenser_MW": float(res_cmr_opt['Q_flash_condenser_MW']),
+            "Q_flash_condenser_MW": cmr_flash_unpinched_MW,
+            "Q_flash_unpinched_MW": cmr_flash_unpinched_MW,
+            "Q_flash_pinched_MW": cmr_flash_pinched_MW,
             "net_external_thermal_duty_MW": cmr_opt_net_heating_MW,
             "fehe_recovered_cmr_MW": fehe_recovered_cmr_MW,
             "cmr_pinched_net_heating_MW": cmr_pinched_net_heating_MW,
@@ -398,13 +425,19 @@ def main():
         "tcr_nsga2_optimum": {
             "syngas_preheat_duty_MW": tcr_knee_syngas_MW,
             "ch_vaporization_preheat_duty_MW": tcr_knee_ch_preheat_MW,
+            "T_bp_CH_K": float(knee_results['T_bp_CH_K']),
+            "T_dew_CH_K": float(knee_results['T_dew_CH_K']),
+            "dH_vap_CH_kJ_mol": float(knee_results['delta_H_vap_CH_kJ_mol']),
             "Q_wall_coupled_MW": float(knee_results['Q_wall_total_MW']),
             "extractive_distillation_duty_MW": tcr_knee_reboiler_MW,
             "extractive_distillation_range_MW": list(knee_results['extractive_distillation_range_MW']),
             "psa_compression_power_MW": float(knee_results['W_psa_H2_MW']),
             "psa_3stage_adiabatic_full_cofeed_MW": float(knee_results['psa_3stage_adiabatic_full_cofeed_MW']),
+            "psa_3stage_adiabatic_wet_offgas_MW": float(knee_results['psa_3stage_adiabatic_wet_offgas_MW']),
             "shell_flash_c6_vapor_slip_pct": float(knee_results['shell_flash_c6_vapor_slip_pct']),
-            "Q_flash_condenser_MW": float(knee_results['Q_flash_condenser_MW']),
+            "Q_flash_condenser_MW": tcr_flash_unpinched_MW,
+            "Q_flash_unpinched_MW": tcr_flash_unpinched_MW,
+            "Q_flash_pinched_MW": tcr_flash_pinched_MW,
             "net_external_thermal_duty_MW": tcr_knee_net_heating_MW,
             "fehe_recovered_tcr_MW": fehe_recovered_tcr_MW,
             "tcr_pinched_net_heating_MW": tcr_pinched_net_heating_MW,
@@ -413,21 +446,36 @@ def main():
         "cmr_pinched_net_heating_MW": cmr_pinched_net_heating_MW,
         "fehe_recovered_tcr_MW": fehe_recovered_tcr_MW,
         "tcr_pinched_net_heating_MW": tcr_pinched_net_heating_MW,
+        "Q_flash_unpinched_MW": tcr_flash_unpinched_MW,
+        "Q_flash_pinched_MW": tcr_flash_pinched_MW,
+        "T_bp_CH_K": float(knee_results['T_bp_CH_K']),
+        "T_dew_CH_K": float(knee_results['T_dew_CH_K']),
+        "dH_vap_CH_kJ_mol": float(knee_results['delta_H_vap_CH_kJ_mol']),
         "shell_flash_c6_vapor_slip_pct": float(knee_results['shell_flash_c6_vapor_slip_pct']),
         "psa_3stage_adiabatic_full_cofeed_MW": float(knee_results['psa_3stage_adiabatic_full_cofeed_MW']),
+        "psa_3stage_adiabatic_wet_offgas_MW": float(knee_results['psa_3stage_adiabatic_wet_offgas_MW']),
         "extractive_distillation_range_MW": list(knee_results['extractive_distillation_range_MW']),
         "delta_tcr_minus_cmr_net_thermal_MW": float(tcr_knee_net_heating_MW - cmr_opt_net_heating_MW),
         "delta_tcr_minus_cmr_pinched_net_thermal_MW": float(tcr_pinched_net_heating_MW - cmr_pinched_net_heating_MW),
     }
 
-    # Attach verified equal-throughput syngas feed rate and shell exit pressures
+    # Attach verified equal-throughput syngas feed rate
     res_cmr_base['F_exo_total_0'] = float(cfg.feed_tube.F_total0)
     res_cmr_opt['F_exo_total_0'] = float(cfg.feed_tube.F_total0)
     res_co_base['F_exo_total_0'] = float(cfg.feed_tube.F_total0)
     res_ct_base['F_exo_total_0'] = float(cfg.feed_tube.F_total0)
     knee_results['F_exo_total_0'] = float(cfg.feed_tube.F_total0)
-    res_co_base['P_shell_out'] = round(float((cfg.feed_shell.P0 / 1e5) - res_co_base['dP_shell']), 4)
-    res_ct_base['P_shell_out'] = round(float((cfg.feed_shell.P0 / 1e5) - res_ct_base['dP_shell']), 4)
+
+    nsga2_convergence = {
+        "pop_size": int(opt_res['pop_size']),
+        "n_gen": int(opt_res['n_gen']),
+        "seeds": list(opt_res['seeds_evaluated']),
+        "hv_history": list(opt_res['hypervolume_history']),
+        "hypervolume_std": list(opt_res['hypervolume_std']),
+        "final_hv": float(opt_res['final_hv']),
+        "last_10gen_delta_hv_pct": float(opt_res['last_10gen_delta_hv_pct']),
+        "wall_clock_time_s": float(opt_res['wall_clock_time_s']),
+    }
 
     # Master SSOT data structure
     master_ssot = {
@@ -445,10 +493,13 @@ def main():
         "countercurrent_baseline": res_ct_base,
         "tcr_nsga2_optimum": knee_results,
         "nsga2_pareto_max_meoh": nsga2_pareto_max_meoh,
+        "nsga2_convergence": nsga2_convergence,
+        "countercurrent_feasibility_audit": ct_feas_audit,
         "benchmark_khademi_2009": bench_data,
         "otp_and_eos_audit": otp_audit,
         "process_thermal_duties": process_duties,
         "battery_limit_energy": battery_limit_energy,
+        "wall_channeling_eps_045": bed_lifting_wall_channeling,
         "sensitivity_analysis": sens_results_export
     }
 
@@ -457,13 +508,14 @@ def main():
         geom, cfg.cat_tube, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, float(res_cmr_opt["T_exo_0"]), cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         T_coolant=float(res_cmr_opt["T_coolant"]), kinetics_mode="production_vbf",
-        use_dynamic_thiele=cfg.use_dynamic_thiele
+        use_dynamic_thiele=cfg.use_dynamic_thiele, use_real_gas_eos=is_real_eos
     )
     sol_knee = solve_cocurrent(
         geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
         cfg.feed_tube.y0, knee_T_exo_0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
         cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
     )
 
     plot_reactor_schematic(out_path="figures/reactor_schematic.png")

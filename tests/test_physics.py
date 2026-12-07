@@ -1013,4 +1013,66 @@ def test_t25_pta_pinch_flash_and_iapws_asme(cfg, geom):
     assert abs((pta["Q_hot_total_W"] - pta["Q_C_min_W"]) - (pta["Q_cold_total_W"] - pta["Q_H_min_W"])) < 1e-9
 
 
+def test_t26_optimize_benchmark_io_smoke(cfg, geom):
+    """
+    T26: Verify optimize_cmr enforces fine-grid T_radial_max <= 535.0 K, run_khademi_benchmark
+    uses Graaf Thiele (tube_Phi_max < 2.5) and preserves _ITOH_BENCHMARK_MODE_OVERRIDE,
+    and calc_process_thermal_duties handles Ar/C6H6 cleanly in agreement with tcr.metrics.
+    """
+    from tcr.optimize import optimize_cmr
+    from tcr.benchmark import run_khademi_benchmark
+    from tcr.kinetics import get_itoh_benchmark_mode, set_itoh_benchmark_mode
+    from tcr.io import calc_process_thermal_duties
+    from tcr.metrics import calc_downstream_separation_and_duties
+
+    # 1. optimize_cmr strict fine-grid constraint T_radial_max <= 535.0 K
+    cmr_opt = optimize_cmr(cfg, use_real_gas_eos=False)
+    assert cmr_opt["T_radial_max"] <= 535.0, f"CMR_opt T_radial_max={cmr_opt['T_radial_max']:.4f} > 535.0 K"
+    assert cmr_opt["yield_net_COx"] > 29.0
+
+    # 2. run_khademi_benchmark: Graaf Thiele (tube_Phi_max < 2.5) & clean override restore
+    orig_mode = get_itoh_benchmark_mode()
+    set_itoh_benchmark_mode("khademi_thermo")
+    try:
+        bench = run_khademi_benchmark(cfg, run_otp=False)
+        assert get_itoh_benchmark_mode() == "khademi_thermo"
+    finally:
+        set_itoh_benchmark_mode(orig_mode)
+
+    thiele = bench["thiele_analysis"]
+    assert 0.1 < thiele["tube_Phi_max"] < 2.5, (
+        f"Expected Graaf Thiele tube_Phi_max < 2.5, got {thiele['tube_Phi_max']:.3f}"
+    )
+
+    # 3. calc_process_thermal_duties handles Ar/C6H6 and agrees closely with metrics.py
+    sol_co = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
+        kinetics_mode="production_vbf", use_real_gas_eos=False
+    )
+    m_duties = calc_downstream_separation_and_duties(sol_co, geom, mode="cocurrent", is_conventional=False)
+    res_mock = {
+        "decision_variables": {
+            "T_exo_0_K": cfg.feed_tube.T0,
+            "T_endo_0_K": cfg.feed_shell.T0,
+            "F_endo_mol_s": cfg.feed_shell.F_total0,
+            "P_endo_0_bar": cfg.feed_shell.P0 / 1e5,
+            "F_exo_mol_s": cfg.feed_tube.F_total0,
+        }
+    }
+    io_duties = calc_process_thermal_duties(cfg, geom, res_mock)
+    assert abs(io_duties["syngas_preheat_duty_MW"] - m_duties["syngas_preheat_duty_MW"]) < 1e-4
+    assert abs(
+        io_duties["cyclohexane_vaporization_and_preheat_duty_MW"]
+        - m_duties["cyclohexane_vaporization_and_preheat_duty_MW"]
+    ) < 1e-4
+
+    # Also test 4-component Ar-containing mixture in io_duties without crashing
+    cfg_ar = copy.deepcopy(cfg)
+    cfg_ar.feed_shell.y0 = np.array([0.50, 0.10, 0.05, 0.35], dtype=float)
+    io_ar = calc_process_thermal_duties(cfg_ar, geom, res_mock)
+    assert np.isfinite(io_ar["total_feed_preheat_duty_MW"]) and io_ar["total_feed_preheat_duty_MW"] > 0.0
+
+
 

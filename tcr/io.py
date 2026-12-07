@@ -5,72 +5,80 @@ Input/Output and serialization module:
 - Computes process thermal duties (preheating, vaporization) from thermodynamics
 """
 
-import os
 import json
-import time
 import numpy as np
-from .thermo import calc_cp_species, MW
+from .thermo import calc_enthalpy_species, SPECIES_TUBE, SPECIES_SHELL
 from .geometry import ReactorGeometry
 from .config import AppConfig
+from .metrics import calc_ch_tsat_K, calc_ch_hvap_J_mol
+
 
 def calc_process_thermal_duties(cfg: AppConfig, geom: ReactorGeometry, res_knee: dict) -> dict:
     """
-    Computes rigorous thermal duties for feed preheating and vaporization (MW).
-    Replaces arbitrary hardcoded numbers with physical thermodynamic integration.
+    Computes rigorous thermal duties for feed preheating and vaporization (MW) by delegating
+    directly to polynomial species enthalpies (tcr.thermo) and pressure-dependent cyclohexane
+    saturation/latent heat correlations (tcr.metrics), supporting all 4 shell species [C6H12, C6H6, H2, Ar].
     """
     T_ambient = 298.15  # K (25 °C)
+    dv = res_knee.get('decision_variables', {}) if isinstance(res_knee, dict) else {}
 
-    # 1. Syngas feed preheating: ambient (298.15 K) to T_exo_0
-    T_tube_in = float(res_knee.get('decision_variables', {}).get('T_exo_0_K', cfg.feed_tube.T0))
-    F_tube_tot = float(res_knee.get('decision_variables', {}).get('F_exo_mol_s', cfg.feed_tube.F_total0))
-    y_tube = cfg.feed_tube.y0
-    species_tube = ['H2', 'CO2', 'CO', 'CH3OH', 'H2O', 'CH4', 'N2']
+    # 1. Syngas feed preheating: T_ambient -> T_exo_0
+    T_tube_in = float(dv.get('T_exo_0_K', cfg.feed_tube.T0))
+    F_tube_tot = float(dv.get('F_exo_mol_s', cfg.feed_tube.F_total0))
+    y_tube = np.asarray(cfg.feed_tube.y0, dtype=float)
+    preheat_tube_W = sum(
+        float(F_tube_tot * y_tube[idx])
+        * max(calc_enthalpy_species(sp, T_tube_in) - calc_enthalpy_species(sp, T_ambient), 0.0)
+        for idx, sp in enumerate(SPECIES_TUBE)
+    )
+    preheat_tube_MW = float(preheat_tube_W * geom.N_tubes * 1e-6)
 
-    preheat_tube_W_per_tube = 0.0
-    for idx, sp in enumerate(species_tube):
-        F_sp = F_tube_tot * y_tube[idx]
-        # trapezoidal numerical integration of Cp(T) from T_ambient to T_tube_in
-        T_arr = np.linspace(T_ambient, T_tube_in, 50)
-        Cp_arr = np.array([calc_cp_species(sp, T) for T in T_arr])
-        delta_h_sp = np.trapezoid(Cp_arr, T_arr)
-        preheat_tube_W_per_tube += F_sp * delta_h_sp
+    # 2. Shell feed preheating & pressure-dependent cyclohexane vaporization: T_ambient -> T_endo_0
+    T_shell_in = float(dv.get('T_endo_0_K', cfg.feed_shell.T0))
+    F_shell_tot = float(dv.get('F_endo_mol_s', cfg.feed_shell.F_total0))
+    P_shell_bar = float(dv.get('P_endo_0_bar', cfg.feed_shell.P0 / 1e5))
 
-    preheat_tube_MW = preheat_tube_W_per_tube * geom.N_tubes * 1e-6
+    y_base = np.asarray(cfg.feed_shell.y0, dtype=float)
+    if 'y_inert_shell' in dv:
+        y_inert = float(np.clip(dv['y_inert_shell'], 0.0, 0.90))
+        y_h2 = float(y_base[2]) if len(y_base) > 2 else 0.05
+        y_ch = max(1.0 - y_inert - y_h2, 1e-4)
+        y_shell = np.array([y_ch, 0.0, y_h2, y_inert], dtype=float)
+        y_shell /= float(np.sum(y_shell))
+    else:
+        y_shell = y_base / max(float(np.sum(y_base)), 1e-15)
 
-    # 2. Cyclohexane liquid preheat & vaporization: ambient to normal boiling point (353.9 K) + Delta H_vap (30.1 kJ/mol) + vapor preheat to T_endo_0
-    T_shell_in = float(res_knee.get('decision_variables', {}).get('T_endo_0_K', cfg.feed_shell.T0))
-    F_shell_tot = float(res_knee.get('decision_variables', {}).get('F_endo_mol_s', cfg.feed_shell.F_total0))
-    y_shell = cfg.feed_shell.y0
+    n_sh = len(y_shell)
+    sp_shell = SPECIES_SHELL[:n_sh]
+    y_ch_in = float(y_shell[0])
 
-    # Cyclohexane physical properties:
-    T_boil_ch = 353.93  # K (80.78 °C, NIST)
-    delta_H_vap_ch = 30100.0  # J/mol at normal boiling point (NIST)
-    Cp_liq_ch = 156.0  # J/(mol·K) liquid mean heat capacity
+    T_bp_CH = calc_ch_tsat_K(max(P_shell_bar, 0.1))
+    T_dew_raw = calc_ch_tsat_K(max(y_ch_in * P_shell_bar, 0.02))
+    T_vap = float(np.clip(max(T_dew_raw, T_ambient), T_ambient, T_bp_CH))
+    dH_vap_CH = calc_ch_hvap_J_mol(T_vap)
+    Cp_liq_ch = 156.0  # J/(mol·K)
 
-    # Liquid preheat: 298.15 -> 353.93 K
-    q_liq_preheat = Cp_liq_ch * (T_boil_ch - T_ambient)
-    # Vaporization:
-    q_vap = delta_H_vap_ch
-    # Vapor superheat: 353.93 K -> T_shell_in
-    T_arr_vap = np.linspace(T_boil_ch, max(T_shell_in, T_boil_ch), 50)
-    Cp_vap_arr = np.array([calc_cp_species('C6H12', T) for T in T_arr_vap])
-    q_superheat = np.trapezoid(Cp_vap_arr, T_arr_vap)
-
-    q_ch_total_J_per_mol = q_liq_preheat + q_vap + q_superheat
-    preheat_ch_W = F_shell_tot * float(y_shell[0]) * q_ch_total_J_per_mol
-
-    # H2 co-feed preheating (5 mol%):
-    T_arr_h2 = np.linspace(T_ambient, T_shell_in, 50)
-    Cp_h2_arr = np.array([calc_cp_species('H2', T) for T in T_arr_h2])
-    q_h2_preheat = np.trapezoid(Cp_h2_arr, T_arr_h2)
-    preheat_h2_W = F_shell_tot * float(y_shell[2]) * q_h2_preheat
-
-    preheat_shell_MW = (preheat_ch_W + preheat_h2_W) * geom.N_tubes * 1e-6
+    q_liq = Cp_liq_ch * max(T_vap - T_ambient, 0.0)
+    q_vap = dH_vap_CH if y_ch_in > 1e-15 else 0.0
+    q_superheat = (
+        max(calc_enthalpy_species('C6H12', T_shell_in) - calc_enthalpy_species('C6H12', T_vap), 0.0)
+        if T_shell_in > T_vap else 0.0
+    )
+    preheat_ch_W = float(F_shell_tot * y_ch_in) * (q_liq + q_vap + q_superheat)
+    preheat_other_W = sum(
+        float(F_shell_tot * y_shell[k])
+        * max(calc_enthalpy_species(sp_shell[k], T_shell_in) - calc_enthalpy_species(sp_shell[k], T_ambient), 0.0)
+        for k in range(1, n_sh)
+    )
+    preheat_shell_MW = float((preheat_ch_W + preheat_other_W) * geom.N_tubes * 1e-6)
 
     return {
-        "syngas_preheat_duty_MW": round(float(preheat_tube_MW), 2),
-        "cyclohexane_vaporization_and_preheat_duty_MW": round(float(preheat_shell_MW), 2),
-        "total_feed_preheat_duty_MW": round(float(preheat_tube_MW + preheat_shell_MW), 2),
+        "syngas_preheat_duty_MW": preheat_tube_MW,
+        "cyclohexane_vaporization_and_preheat_duty_MW": preheat_shell_MW,
+        "total_feed_preheat_duty_MW": float(preheat_tube_MW + preheat_shell_MW),
+        "T_bp_CH_K": float(T_bp_CH),
+        "T_dew_CH_K": float(T_vap),
+        "delta_H_vap_CH_kJ_mol": float(dH_vap_CH * 1e-3),
         "reaction_zone_external_cooling_utility_kW": 0.0
     }
 

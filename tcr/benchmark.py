@@ -16,27 +16,31 @@ Also evaluates:
 from typing import Dict, Any, Optional
 import numpy as np
 from scipy.integrate import solve_ivp
-from scipy.optimize import minimize
+from scipy.optimize import minimize, minimize_scalar
 
 from .geometry import ReactorGeometry
 from .config import AppConfig, GeometryConfig, CatalystBedConfig, SolverConfig
-from .solvers import solve_conventional, solve_cocurrent, SPECIES_TUBE
-from .metrics import evaluate_run_metrics
+from .solvers import (
+    solve_conventional, solve_cocurrent, calc_tube_kinetics_radial_quadrature, SPECIES_TUBE
+)
+from .metrics import evaluate_run_metrics, calc_centerline_temp
 from .kinetics import (
     set_itoh_benchmark_mode,
+    get_itoh_benchmark_mode,
     calc_axial_thiele_profile,
     kinetics_vbf_production,
 )
 from .thermo import (
     R_GAS,
     MW,
-    set_use_real_gas_eos,
-    get_use_real_gas_eos,
+    calc_cp_species,
+    calc_dH_rxn_meoh,
+    calc_dH_rxn_rwgs,
     calc_compressibility_factor_pr,
     calc_pr_eos,
     calc_K_phi,
 )
-from .transport import calc_ergun_dp
+from .transport import calc_ergun_dp, calc_hw_tube
 
 
 def _extract_eq28_and_net_yields(sol: object, metrics: Dict[str, Any]) -> tuple[float, float]:
@@ -89,16 +93,31 @@ def run_otp_and_eos_audit(
     denom_cox = max(F_co_in + F_co2_in, 1e-15)
     S0_tube = np.concatenate([F_init, [P0]])
 
-    def _eval_prescribed_T_profile(T_nodes: np.ndarray, eta_val: float) -> tuple[float, float]:
+    def _eval_prescribed_T_profile(
+        T_nodes: np.ndarray,
+        eta_val: float,
+        enforce_radial_cl: bool = False,
+        cat_override: Optional[CatalystBedConfig] = None,
+    ) -> tuple[float, float, float]:
         """
         Integrates the 8 tube mass/momentum ODEs (F_exo[0:7], P_exo) from z = 0 to L
-        with T_exo(z) linearly interpolated from T_nodes across np.linspace(0, L, len(T_nodes))
-        using VBF kinetics at fixed eta_exo = eta_val.
-        Returns (net_yield_pct, eq28_yield_pct).
+        with T_exo(z) linearly interpolated from T_nodes across [0, L].
+        Returns (net_yield_pct, eq28_yield_pct, T_peak_K).
+        When enforce_radial_cl=True, evaluates 2-pt Gauss-Legendre radial kinetics and returns
+        max_z T_radial(z) including parabolic centerline excursion q_v * R_in^2 / (8 * k_er).
         """
         nodes = np.asarray(T_nodes, dtype=float).ravel()
         z_nodes = np.linspace(0.0, L, len(nodes))
-        use_real_eos = get_use_real_gas_eos()
+        dT_dz_nodes = np.diff(nodes) / max(z_nodes[1] - z_nodes[0], 1e-9) if len(nodes) > 1 else np.array([0.0])
+        cat_eff = cat_override if cat_override is not None else CatalystBedConfig(
+            dp=cat_tube.dp, rho_b=cat_tube.rho_b, eps=cat_tube.eps, eta=eta_val
+        )
+
+        def _interp_dTdz(z_val: float) -> float:
+            if len(nodes) <= 1:
+                return 0.0
+            seg = int(np.clip(np.searchsorted(z_nodes, z_val, side="right") - 1, 0, len(dT_dz_nodes) - 1))
+            return float(dT_dz_nodes[seg])
 
         def odes_prescribed_T(z: float, S: np.ndarray) -> np.ndarray:
             F_exo = np.maximum(S[0:7], 1e-15)
@@ -107,90 +126,167 @@ def run_otp_and_eos_audit(
             y_z = F_exo / F_tot
             T_z = float(np.interp(z, z_nodes, nodes)) if len(nodes) > 1 else float(nodes[0])
 
-            r_meoh, r_rwgs = kinetics_vbf_production(T_z, P_z, y_z, eta_exo=eta_val)
+            if enforce_radial_cl:
+                r_m0, r_r0 = kinetics_vbf_production(
+                    T_z, P_z, y_z, eta_exo=eta_val, use_real_gas_eos=False
+                )
+                dH_m0 = calc_dH_rxn_meoh(T_z)
+                dH_r0 = calc_dH_rxn_rwgs(T_z)
+                FCp = sum(float(F_exo[i]) * calc_cp_species(SPECIES_TUBE[i], T_z) for i in range(7))
+                Q_rxn_0 = geom.A_tube * cat_eff.rho_b * ((-dH_m0) * r_m0 + (-dH_r0) * r_r0)
+                Q_wall_est = Q_rxn_0 - FCp * _interp_dTdz(z)
+                r_meoh, r_rwgs, _, _ = calc_tube_kinetics_radial_quadrature(
+                    T_z, P_z, y_z, cat_eff, geom, kinetics_mode="production_vbf",
+                    use_dynamic_thiele=False, trans=trans, F_exo_tot=F_tot,
+                    Q_wall=Q_wall_est, full_fugacity_vbf=False, use_real_gas_eos=False,
+                )
+            else:
+                r_meoh, r_rwgs = kinetics_vbf_production(
+                    T_z, P_z, y_z, eta_exo=eta_val, use_real_gas_eos=False
+                )
 
             dF = np.zeros(7)
-            dF[0] = geom.A_tube * cat_tube.rho_b * (-3.0 * r_meoh - r_rwgs)
-            dF[1] = geom.A_tube * cat_tube.rho_b * (-r_meoh - r_rwgs)
-            dF[2] = geom.A_tube * cat_tube.rho_b * (r_rwgs)
-            dF[3] = geom.A_tube * cat_tube.rho_b * (r_meoh)
-            dF[4] = geom.A_tube * cat_tube.rho_b * (r_meoh + r_rwgs)
-            dF[5] = 0.0
-            dF[6] = 0.0
+            dF[0] = geom.A_tube * cat_eff.rho_b * (-3.0 * r_meoh - r_rwgs)
+            dF[1] = geom.A_tube * cat_eff.rho_b * (-r_meoh - r_rwgs)
+            dF[2] = geom.A_tube * cat_eff.rho_b * (r_rwgs)
+            dF[3] = geom.A_tube * cat_eff.rho_b * (r_meoh)
+            dF[4] = geom.A_tube * cat_eff.rho_b * (r_meoh + r_rwgs)
 
             mw_avg = sum(y_z[i] * MW[SPECIES_TUBE[i]] for i in range(7))
-            if use_real_eos:
-                Z = calc_compressibility_factor_pr(T_z, P_z, y_z, species_list=SPECIES_TUBE)
-            else:
-                Z = 1.0
-            rho_g = (P_z * mw_avg) / (Z * R_GAS * T_z)
-            u_s = (Z * F_tot * R_GAS * T_z) / (P_z * geom.A_tube)
-            dP = calc_ergun_dp(u_s, rho_g, trans.mu_exo, cat_tube.dp, cat_tube.eps, Dh=geom.Dh_tube)
+            rho_g = (P_z * mw_avg) / (R_GAS * T_z)
+            u_s = (F_tot * R_GAS * T_z) / (P_z * geom.A_tube)
+            dP = calc_ergun_dp(u_s, rho_g, trans.mu_exo, cat_eff.dp, cat_eff.eps, Dh=geom.Dh_tube)
 
             return np.concatenate([dF, [dP]])
 
+        t_grid = np.linspace(0.0, L, 150) if enforce_radial_cl else None
         sol = solve_ivp(
             odes_prescribed_T,
             (0.0, L),
             S0_tube,
+            t_eval=t_grid,
             method="Radau",
             rtol=1e-7,
             atol=1e-9,
         )
         if not sol.success:
-            return 0.0, 0.0
+            return 0.0, 0.0, 999.0
 
         F_meoh_out = float(sol.y[3, -1])
         net_yield = float((F_meoh_out - F_meoh_in) / denom_cox * 100.0)
         eq28_yield = float(F_meoh_out / denom_cox * 100.0)
-        return net_yield, eq28_yield
+
+        if not enforce_radial_cl:
+            return net_yield, eq28_yield, float(np.max(nodes))
+
+        # Reconstruct peak radial temperature max(T_cl, T_wall_in) along axial profile
+        T_rad_max = float(nodes[0])
+        for j, z_j in enumerate(sol.t):
+            F_j = np.maximum(sol.y[0:7, j], 1e-15)
+            P_j = max(float(sol.y[7, j]), 1e4)
+            F_tot_j = float(np.sum(F_j))
+            y_j = F_j / F_tot_j
+            T_j = float(np.interp(z_j, z_nodes, nodes)) if len(nodes) > 1 else float(nodes[0])
+            r_m, r_r = kinetics_vbf_production(T_j, P_j, y_j, eta_exo=eta_val, use_real_gas_eos=False)
+            FCp_j = sum(float(F_j[i]) * calc_cp_species(SPECIES_TUBE[i], T_j) for i in range(7))
+            Q_rxn_j = geom.A_tube * cat_eff.rho_b * ((-calc_dH_rxn_meoh(T_j)) * r_m + (-calc_dH_rxn_rwgs(T_j)) * r_r)
+            q_vol_j = (Q_rxn_j - FCp_j * _interp_dTdz(float(z_j))) / geom.A_tube
+            k_er_j = float(
+                calc_hw_tube(T_j, P_j, F_j, SPECIES_TUBE, geom, cat_eff, trans, return_details=True)["k_er"]
+            )
+            T_cl_j = calc_centerline_temp(T_j, q_vol_j, geom.R_in, k_er=k_er_j)
+            T_wall_j = T_j - q_vol_j * (geom.R_in ** 2) / (8.0 * max(k_er_j, 1e-3))
+            T_rad_max = max(T_rad_max, T_cl_j, T_wall_j)
+
+        return net_yield, eq28_yield, float(T_rad_max)
 
     audit_res: Dict[str, Any] = {}
 
-    # Part (a): Isothermal sweep & Optimal Temperature Profile (OTP) ceiling (always ideal-gas VBF basis)
-    orig_eos_otp = get_use_real_gas_eos()
-    set_use_real_gas_eos(False)
-    try:
-        for eta_val in [0.35, 1.0]:
-            best_iso_net = -np.inf
-            best_iso_eq28 = -np.inf
-            best_T_iso = 495.0
+    # Part (a): Fine 0.5 K Isothermal + Bounded Brent + Bulk-535 K OTP & Centerline-Constrained <= 535 K OTP
+    t_ceiling = float(base_cfg.optimization.T_max_limit)
+    for eta_val in [0.35, 1.0]:
+        iso_grid = np.arange(495.0, t_ceiling + 0.01, 0.5)
+        iso_nets = np.array([
+            _eval_prescribed_T_profile(np.array([t, t], dtype=float), eta_val, enforce_radial_cl=False)[0]
+            for t in iso_grid
+        ])
+        best_idx_grid = int(np.argmax(iso_nets))
+        lo_b = max(495.0, float(iso_grid[best_idx_grid]) - 1.5)
+        hi_b = min(t_ceiling, float(iso_grid[best_idx_grid]) + 1.5)
+        brent_res = minimize_scalar(
+            lambda t: -_eval_prescribed_T_profile(np.array([t, t], dtype=float), eta_val, enforce_radial_cl=False)[0],
+            bounds=(lo_b, hi_b), method="bounded", options={"xatol": 1e-3}
+        )
+        best_T_iso = float(brent_res.x)
+        best_iso_net, best_iso_eq28, _ = _eval_prescribed_T_profile(
+            np.array([best_T_iso, best_T_iso], dtype=float), eta_val, enforce_radial_cl=False
+        )
 
-            for T_iso in np.linspace(495.0, 535.0, 9):
-                y_net, y_eq28 = _eval_prescribed_T_profile(np.array([T_iso, T_iso], dtype=float), eta_val)
-                if y_net > best_iso_net:
-                    best_iso_net = y_net
-                    best_iso_eq28 = y_eq28
-                    best_T_iso = float(T_iso)
+        # Idealized Bulk <= 535 K (infinite k_er) 5-node OTP
+        def _otp_obj_bulk(T_vec: np.ndarray) -> float:
+            y_net_val, _, _ = _eval_prescribed_T_profile(T_vec, eta_val, enforce_radial_cl=False)
+            return -y_net_val
 
-            def _otp_obj(T_vec: np.ndarray) -> float:
-                y_net_val, _ = _eval_prescribed_T_profile(T_vec, eta_val)
-                return -y_net_val
-
-            x0 = np.array([535.0, 530.0, 525.0, 520.0, 515.0], dtype=float)
-            bounds = [(480.0, 535.0)] * 5
-            opt_res = minimize(
-                _otp_obj,
-                x0=x0,
-                method="L-BFGS-B",
-                bounds=bounds,
-                options={"maxiter": 35, "eps": 1e-2},
+        x0_bulk = np.array([t_ceiling, 530.0, 525.0, 520.0, 515.0], dtype=float)
+        bounds_bulk = [(480.0, t_ceiling)] * 5
+        opt_res = minimize(
+            _otp_obj_bulk, x0=x0_bulk, method="L-BFGS-B", bounds=bounds_bulk,
+            options={"maxiter": 45, "eps": 1e-2, "ftol": 1e-8}
+        )
+        if not opt_res.success:
+            pol_res = minimize(
+                _otp_obj_bulk, x0=np.asarray(opt_res.x, dtype=float), method="Powell",
+                bounds=bounds_bulk, options={"maxiter": 60, "ftol": 1e-6}
             )
-            otp_nodes = np.clip(np.asarray(opt_res.x, dtype=float), 480.0, 535.0)
-            otp_net, otp_eq28 = _eval_prescribed_T_profile(otp_nodes, eta_val)
+            if float(pol_res.fun) < float(opt_res.fun):
+                opt_res = pol_res
+        otp_nodes = np.clip(np.asarray(opt_res.x, dtype=float), 480.0, t_ceiling)
+        otp_net, otp_eq28, _ = _eval_prescribed_T_profile(otp_nodes, eta_val, enforce_radial_cl=False)
 
-            audit_res[f"eta_{eta_val}"] = {
-                "best_isothermal_yield_net": float(best_iso_net),
-                "best_isothermal_yield_eq28": float(best_iso_eq28),
-                "best_T_iso": float(best_T_iso),
-                "otp_yield_net": float(otp_net),
-                "otp_yield_eq28": float(otp_eq28),
-                "otp_T_nodes": [float(t) for t in otp_nodes],
-            }
-    finally:
-        set_use_real_gas_eos(orig_eos_otp)
+        # Apples-to-apples Centerline-Constrained <= 535.0 K (finite k_er + radial GL quadrature) 5-node OTP
+        cat_eta = CatalystBedConfig(dp=cat_tube.dp, rho_b=cat_tube.rho_b, eps=cat_tube.eps, eta=eta_val)
 
-    # Part (b): Dual Real-Gas Peng-Robinson EOS vs. Ideal-Gas Comparison on BOTH CMR_opt and TCR_knee
+        def _otp_obj_cl(T_vec: np.ndarray) -> float:
+            y_net_val, _, T_rad_pk = _eval_prescribed_T_profile(
+                T_vec, eta_val, enforce_radial_cl=True, cat_override=cat_eta
+            )
+            pen = max(0.0, T_rad_pk - (t_ceiling - 0.05)) * 200.0
+            return -y_net_val + pen
+
+        x0_cl = np.array([531.0, 528.0, 524.0, 519.0, 514.0], dtype=float)
+        cl_res = minimize(
+            _otp_obj_cl, x0=x0_cl, method="Powell", bounds=bounds_bulk,
+            options={"maxiter": 45, "ftol": 1e-4}
+        )
+        cl_nodes = np.clip(np.asarray(cl_res.x, dtype=float), 480.0, t_ceiling)
+        cl_net, cl_eq28, cl_T_rad = _eval_prescribed_T_profile(
+            cl_nodes, eta_val, enforce_radial_cl=True, cat_override=cat_eta
+        )
+        # Strict fine safety backoff so T_radial_max <= t_ceiling holds without violation
+        for _ in range(10):
+            if cl_T_rad <= t_ceiling:
+                break
+            shift = max(0.6 * (cl_T_rad - t_ceiling) + 0.02, 0.05)
+            cl_nodes = np.clip(cl_nodes - shift, 480.0, t_ceiling)
+            cl_net, cl_eq28, cl_T_rad = _eval_prescribed_T_profile(
+                cl_nodes, eta_val, enforce_radial_cl=True, cat_override=cat_eta
+            )
+
+        audit_res[f"eta_{eta_val}"] = {
+            "best_isothermal_yield_net": float(best_iso_net),
+            "best_isothermal_yield_eq28": float(best_iso_eq28),
+            "best_T_iso": float(best_T_iso),
+            "otp_yield_net": float(otp_net),
+            "otp_yield_eq28": float(otp_eq28),
+            "otp_T_nodes": [float(t) for t in otp_nodes],
+            "otp_converged": bool(opt_res.success),
+            "otp_cl_constrained_yield_net": float(cl_net),
+            "otp_cl_constrained_yield_eq28": float(cl_eq28),
+            "otp_cl_constrained_T_nodes": [float(t) for t in cl_nodes],
+            "otp_cl_constrained_T_cl_max": float(cl_T_rad),
+        }
+
+    # Part (b): Dual Real-Gas PR-EOS (incl. H_dep, Cp_dep, H_bar_dep, Z_endo) vs Ideal Gas & Feasible Full-Fug CMR Re-opt
     cat_exo_035 = CatalystBedConfig(
         dp=cat_tube.dp, rho_b=cat_tube.rho_b, eps=cat_tube.eps, eta=0.35
     )
@@ -205,7 +301,6 @@ def run_otp_and_eos_audit(
         picard_tol_P=base_cfg.solver.picard_tol_P,
     )
 
-    # Extract TCR_knee operating point (or baseline fallback)
     if tcr_knee_vars is not None:
         knee_T_exo_0 = float(tcr_knee_vars.get("T_exo_0_K", base_cfg.feed_tube.T0))
         knee_T_endo_0 = float(tcr_knee_vars.get("T_endo_0_K", base_cfg.feed_shell.T0))
@@ -218,8 +313,8 @@ def run_otp_and_eos_audit(
         knee_P_endo_0 = float(base_cfg.feed_shell.P0)
 
     def _extract_eos_state_props(T_K: float, P_Pa: float, y_arr: np.ndarray) -> Dict[str, Any]:
-        Z_val, phi_dict = calc_pr_eos(T_K, P_Pa / 1e5, y_arr, species_list=SPECIES_TUBE)
-        kphi_dict = calc_K_phi(T_K, P_Pa / 1e5, y_arr, species_list=SPECIES_TUBE)
+        Z_val, phi_dict = calc_pr_eos(T_K, P_Pa, y_arr, species_list=SPECIES_TUBE, P_unit='Pa')
+        kphi_dict = calc_K_phi(T_K, P_Pa, y_arr, species_list=SPECIES_TUBE, P_unit='Pa')
         return {
             "T_K": float(T_K),
             "P_bar": float(P_Pa / 1e5),
@@ -229,78 +324,119 @@ def run_otp_and_eos_audit(
             "K_phi2": float(kphi_dict["K_phi_2"]),
         }
 
-    orig_eos_state = get_use_real_gas_eos()
-    try:
-        # --- CMR_opt across all 3 levels ---
-        set_use_real_gas_eos(False)
-        sol_cmr_ideal = solve_conventional(
-            geom, cat_exo_035, trans, sol_cfg_eos,
-            y0, float(T0_eos), P0, F0,
-            T_coolant=float(T_cool_eos), kinetics_mode="production_vbf",
-            use_dynamic_thiele=False, full_fugacity_vbf=False,
-        )
-        m_cmr_ideal = evaluate_run_metrics(
-            sol_cmr_ideal, geom, is_conventional=True, cat_tube=cat_exo_035, trans=trans
-        )
+    # --- CMR_opt across all 3 levels (explicitly threading use_real_gas_eos) ---
+    sol_cmr_ideal = solve_conventional(
+        geom, cat_exo_035, trans, sol_cfg_eos, y0, float(T0_eos), P0, F0,
+        T_coolant=float(T_cool_eos), kinetics_mode="production_vbf",
+        use_dynamic_thiele=False, full_fugacity_vbf=False, use_real_gas_eos=False,
+    )
+    m_cmr_ideal = evaluate_run_metrics(
+        sol_cmr_ideal, geom, mode="conventional", is_conventional=True,
+        cat_tube=cat_exo_035, trans=trans, use_real_gas_eos=False,
+    )
 
-        set_use_real_gas_eos(True)
-        sol_cmr_kphi = solve_conventional(
-            geom, cat_exo_035, trans, sol_cfg_eos,
-            y0, float(T0_eos), P0, F0,
-            T_coolant=float(T_cool_eos), kinetics_mode="production_vbf",
-            use_dynamic_thiele=False, full_fugacity_vbf=False,
-        )
-        m_cmr_kphi = evaluate_run_metrics(
-            sol_cmr_kphi, geom, is_conventional=True, cat_tube=cat_exo_035, trans=trans
-        )
+    sol_cmr_kphi = solve_conventional(
+        geom, cat_exo_035, trans, sol_cfg_eos, y0, float(T0_eos), P0, F0,
+        T_coolant=float(T_cool_eos), kinetics_mode="production_vbf",
+        use_dynamic_thiele=False, full_fugacity_vbf=False, use_real_gas_eos=True,
+    )
+    m_cmr_kphi = evaluate_run_metrics(
+        sol_cmr_kphi, geom, mode="conventional", is_conventional=True,
+        cat_tube=cat_exo_035, trans=trans, use_real_gas_eos=True,
+    )
 
-        sol_cmr_full = solve_conventional(
-            geom, cat_exo_035, trans, sol_cfg_eos,
-            y0, float(T0_eos), P0, F0,
-            T_coolant=float(T_cool_eos), kinetics_mode="production_vbf",
-            use_dynamic_thiele=False, full_fugacity_vbf=True,
-        )
-        m_cmr_full = evaluate_run_metrics(
-            sol_cmr_full, geom, is_conventional=True, cat_tube=cat_exo_035, trans=trans
-        )
+    sol_cmr_full = solve_conventional(
+        geom, cat_exo_035, trans, sol_cfg_eos, y0, float(T0_eos), P0, F0,
+        T_coolant=float(T_cool_eos), kinetics_mode="production_vbf",
+        use_dynamic_thiele=False, full_fugacity_vbf=True, use_real_gas_eos=True,
+    )
+    m_cmr_full = evaluate_run_metrics(
+        sol_cmr_full, geom, mode="conventional", is_conventional=True,
+        cat_tube=cat_exo_035, trans=trans, use_real_gas_eos=True,
+    )
 
-        # --- TCR_knee across all 3 levels ---
-        set_use_real_gas_eos(False)
-        sol_tcr_ideal = solve_cocurrent(
-            geom, cat_exo_035, base_cfg.cat_shell, trans, sol_cfg_eos,
-            y0, knee_T_exo_0, P0, F0,
-            base_cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=False, full_fugacity_vbf=False,
-        )
-        m_tcr_ideal = evaluate_run_metrics(
-            sol_tcr_ideal, geom, mode="cocurrent", cat_tube=cat_exo_035, trans=trans,
-            rho_b_shell=base_cfg.cat_shell.rho_b,
-        )
+    # Strictly feasible <= 535 K constrained re-optimization of CMR under PR-EOS full_fugacity_vbf=True
+    sol_cfg_fast = SolverConfig(
+        z_points=120, rtol=1e-6, atol=1e-8,
+        picard_max_iter=50, picard_tol_T=1e-3, picard_tol_F=1e-6, picard_alpha=0.70
+    )
 
-        set_use_real_gas_eos(True)
-        sol_tcr_kphi = solve_cocurrent(
-            geom, cat_exo_035, base_cfg.cat_shell, trans, sol_cfg_eos,
-            y0, knee_T_exo_0, P0, F0,
-            base_cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=False, full_fugacity_vbf=False,
+    def _cmr_reopt_obj(x_vec: np.ndarray) -> float:
+        s = solve_conventional(
+            geom, cat_exo_035, trans, sol_cfg_fast, y0, float(x_vec[0]), P0, F0,
+            T_coolant=float(x_vec[1]), kinetics_mode="production_vbf",
+            use_dynamic_thiele=False, full_fugacity_vbf=True, use_real_gas_eos=True,
         )
-        m_tcr_kphi = evaluate_run_metrics(
-            sol_tcr_kphi, geom, mode="cocurrent", cat_tube=cat_exo_035, trans=trans,
-            rho_b_shell=base_cfg.cat_shell.rho_b,
+        if not s.success:
+            return 1e4
+        m_s = evaluate_run_metrics(
+            s, geom, mode="conventional", is_conventional=True,
+            cat_tube=cat_exo_035, trans=trans, use_real_gas_eos=True,
         )
+        t_rad = float(m_s.get("T_radial_max", m_s.get("T_centerline_max", m_s["T_max_exo"])))
+        return -float(m_s["yield_net_COx"]) + max(0.0, t_rad - (t_ceiling - 0.05)) * 200.0
 
-        sol_tcr_full = solve_cocurrent(
-            geom, cat_exo_035, base_cfg.cat_shell, trans, sol_cfg_eos,
-            y0, knee_T_exo_0, P0, F0,
-            base_cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
-            kinetics_mode="production_vbf", use_dynamic_thiele=False, full_fugacity_vbf=True,
+    reopt_res = minimize(
+        _cmr_reopt_obj,
+        x0=np.array([min(float(T0_eos), 520.0), min(float(T_cool_eos), 520.0)], dtype=float),
+        method="Nelder-Mead", bounds=[(490.0, 535.0), (490.0, 535.0)],
+        options={"maxiter": 60}
+    )
+    T0_reopt = float(reopt_res.x[0])
+    Tc_reopt = float(reopt_res.x[1])
+    for _ in range(10):
+        sol_cmr_reopt = solve_conventional(
+            geom, cat_exo_035, trans, sol_cfg_eos, y0, T0_reopt, P0, F0,
+            T_coolant=Tc_reopt, kinetics_mode="production_vbf",
+            use_dynamic_thiele=False, full_fugacity_vbf=True, use_real_gas_eos=True,
         )
-        m_tcr_full = evaluate_run_metrics(
-            sol_tcr_full, geom, mode="cocurrent", cat_tube=cat_exo_035, trans=trans,
-            rho_b_shell=base_cfg.cat_shell.rho_b,
+        m_cmr_reopt = evaluate_run_metrics(
+            sol_cmr_reopt, geom, mode="conventional", is_conventional=True,
+            cat_tube=cat_exo_035, trans=trans, use_real_gas_eos=True,
         )
-    finally:
-        set_use_real_gas_eos(orig_eos_state)
+        T_rad_reopt = float(m_cmr_reopt.get("T_radial_max", m_cmr_reopt.get("T_centerline_max", m_cmr_reopt["T_max_exo"])))
+        if T_rad_reopt <= t_ceiling:
+            break
+        step_r = max(0.6 * (T_rad_reopt - t_ceiling) + 0.02, 0.05)
+        Tc_reopt = max(490.0, Tc_reopt - step_r)
+        T0_reopt = max(490.0, T0_reopt - 0.3 * step_r)
+
+    # --- TCR_knee across all 3 levels (explicitly threading use_real_gas_eos) ---
+    sol_tcr_ideal = solve_cocurrent(
+        geom, cat_exo_035, base_cfg.cat_shell, trans, sol_cfg_eos,
+        y0, knee_T_exo_0, P0, F0,
+        base_cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=False,
+        full_fugacity_vbf=False, use_real_gas_eos=False,
+    )
+    m_tcr_ideal = evaluate_run_metrics(
+        sol_tcr_ideal, geom, mode="cocurrent", cat_tube=cat_exo_035, trans=trans,
+        rho_b_shell=base_cfg.cat_shell.rho_b, use_real_gas_eos=False,
+    )
+
+    sol_tcr_kphi = solve_cocurrent(
+        geom, cat_exo_035, base_cfg.cat_shell, trans, sol_cfg_eos,
+        y0, knee_T_exo_0, P0, F0,
+        base_cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=False,
+        full_fugacity_vbf=False, use_real_gas_eos=True,
+    )
+    m_tcr_kphi = evaluate_run_metrics(
+        sol_tcr_kphi, geom, mode="cocurrent", cat_tube=cat_exo_035, trans=trans,
+        rho_b_shell=base_cfg.cat_shell.rho_b, use_real_gas_eos=True,
+    )
+
+    sol_tcr_full = solve_cocurrent(
+        geom, cat_exo_035, base_cfg.cat_shell, trans, sol_cfg_eos,
+        y0, knee_T_exo_0, P0, F0,
+        base_cfg.feed_shell.y0, knee_T_endo_0, knee_P_endo_0, knee_F_endo_0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=False,
+        full_fugacity_vbf=True, use_real_gas_eos=True,
+    )
+    m_tcr_full = evaluate_run_metrics(
+        sol_tcr_full, geom, mode="cocurrent", cat_tube=cat_exo_035, trans=trans,
+        rho_b_shell=base_cfg.cat_shell.rho_b, use_real_gas_eos=True,
+    )
 
     # Representative fugacities at inlet & hotspots
     idx_cmr_hot = int(np.argmax(sol_cmr_full.y[7, :]))
@@ -329,6 +465,8 @@ def run_otp_and_eos_audit(
     tcr_kphi_y = float(m_tcr_kphi["yield_net_COx"])
     tcr_full_y = float(m_tcr_full["yield_net_COx"])
 
+    cmr_reopt_y = float(m_cmr_reopt["yield_net_COx"])
+
     audit_res["eos_comparison"] = {
         "T0_K": float(T0_eos),
         "T_cool_K": float(T_cool_eos),
@@ -339,8 +477,13 @@ def run_otp_and_eos_audit(
         "yield_net_ideal": cmr_ideal_y,
         "yield_net_kphi_z": cmr_kphi_y,
         "yield_net_real_eos": cmr_full_y,
+        "yield_net_real_eos_full_fug_reopt": cmr_reopt_y,
+        "T0_reopt_K": T0_reopt,
+        "T_cool_reopt_K": Tc_reopt,
+        "T_radial_max_reopt_K": float(T_rad_reopt),
         "diff_kphi_z_pp": float(cmr_kphi_y - cmr_ideal_y),
         "diff_pct_points": float(cmr_full_y - cmr_ideal_y),
+        "diff_reopt_vs_ideal_pp": float(cmr_reopt_y - cmr_ideal_y),
         "T_max_ideal": float(m_cmr_ideal["T_max_exo"]),
         "T_max_kphi_z": float(m_cmr_kphi["T_max_exo"]),
         "T_max_real_eos": float(m_cmr_full["T_max_exo"]),
@@ -366,6 +509,16 @@ def run_otp_and_eos_audit(
                 "T_max_exo": float(m_cmr_full["T_max_exo"]),
                 "T_centerline_max": float(m_cmr_full["T_centerline_max"]),
                 "diff_vs_ideal_pp": float(cmr_full_y - cmr_ideal_y),
+            },
+            "pr_eos_full_fugacity_constrained": {
+                "T0_reopt_K": T0_reopt,
+                "T_cool_reopt_K": Tc_reopt,
+                "yield_net_COx": cmr_reopt_y,
+                "yield_eq28": float(m_cmr_reopt["yield_khademi_eq28"]),
+                "T_max_exo": float(m_cmr_reopt["T_max_exo"]),
+                "T_centerline_max": float(m_cmr_reopt["T_centerline_max"]),
+                "T_radial_max_reopt_K": float(T_rad_reopt),
+                "diff_vs_ideal_pp": float(cmr_reopt_y - cmr_ideal_y),
             },
         },
         "tcr_knee": {
@@ -460,46 +613,53 @@ def run_khademi_benchmark(
     T0_tcr = 527.8
     T_endo_0_tcr = 423.0
 
-    # 1. Conventional Reactor Benchmark (Graaf 1988, eta_exo = 1.0 as assumed in Khademi pseudo-homogeneous)
+    # 1. Conventional Reactor Benchmark (1D pseudo-homogeneous benchmark point eta_exo = 1.0 over Graaf 1988; Khademi used 1D heterogeneous DGM)
     cat_exo_10 = CatalystBedConfig(
         dp=base_cfg.cat_tube.dp, rho_b=base_cfg.cat_tube.rho_b, eps=base_cfg.cat_tube.eps, eta=1.0
     )
     sol_cmr_bench = solve_conventional(
         geom_bench, cat_exo_10, base_cfg.transport, sol_cfg,
         feed_t.y0, T0_cmr, feed_t.P0, feed_t.F_total0,
-        T_coolant=T_cool_cmr, kinetics_mode="benchmark_graaf"
+        T_coolant=T_cool_cmr, kinetics_mode="benchmark_graaf", use_real_gas_eos=False
     )
-    res_cmr_bench = evaluate_run_metrics(sol_cmr_bench, geom_bench, is_conventional=True)
+    res_cmr_bench = evaluate_run_metrics(
+        sol_cmr_bench, geom_bench, is_conventional=True, use_real_gas_eos=False
+    )
     cmr_yield_eq28, cmr_yield_net = _extract_eq28_and_net_yields(sol_cmr_bench, res_cmr_bench)
 
     # 2. Co-Current TCR Benchmark — Sub-mode: khademi_thermo (Kirchhoff-corrected mode)
     # Khademi et al. (2009) Sec. 4 & Table 8 maintain the atmospheric shell at 101.325 kPa
     # (isobaric_shell=True prevents Ergun vacuum collapse at P0=1.01325 bar, F0=0.111 mol/s).
-    set_itoh_benchmark_mode("khademi_thermo")
+    orig_itoh_mode = get_itoh_benchmark_mode()
     try:
+        set_itoh_benchmark_mode("khademi_thermo")
         sol_tcr_thermo = solve_cocurrent(
             geom_bench, cat_exo_10, cat_shell_bench, base_cfg.transport, sol_cfg,
             feed_t.y0, T0_tcr, feed_t.P0, feed_t.F_total0,
             feed_s.y0, T_endo_0_tcr, feed_s.P0, feed_s.F_total0,
-            kinetics_mode="benchmark_graaf", isobaric_shell=True
+            kinetics_mode="benchmark_graaf", isobaric_shell=True, use_real_gas_eos=False
         )
-        res_tcr_thermo = evaluate_run_metrics(sol_tcr_thermo, geom_bench, mode="cocurrent")
+        res_tcr_thermo = evaluate_run_metrics(
+            sol_tcr_thermo, geom_bench, mode="cocurrent", use_real_gas_eos=False
+        )
     finally:
-        set_itoh_benchmark_mode(None)
+        set_itoh_benchmark_mode(orig_itoh_mode)
     thermo_yield_eq28, thermo_yield_net = _extract_eq28_and_net_yields(sol_tcr_thermo, res_tcr_thermo)
 
     # 3. Co-Current TCR Benchmark — Sub-mode: khademi_literal (Literal Table 4 mode with printed typo)
-    set_itoh_benchmark_mode("khademi_literal")
     try:
+        set_itoh_benchmark_mode("khademi_literal")
         sol_tcr_literal = solve_cocurrent(
             geom_bench, cat_exo_10, cat_shell_bench, base_cfg.transport, sol_cfg,
             feed_t.y0, T0_tcr, feed_t.P0, feed_t.F_total0,
             feed_s.y0, T_endo_0_tcr, feed_s.P0, feed_s.F_total0,
-            kinetics_mode="benchmark_graaf", isobaric_shell=True
+            kinetics_mode="benchmark_graaf", isobaric_shell=True, use_real_gas_eos=False
         )
-        res_tcr_literal = evaluate_run_metrics(sol_tcr_literal, geom_bench, mode="cocurrent")
+        res_tcr_literal = evaluate_run_metrics(
+            sol_tcr_literal, geom_bench, mode="cocurrent", use_real_gas_eos=False
+        )
     finally:
-        set_itoh_benchmark_mode(None)
+        set_itoh_benchmark_mode(orig_itoh_mode)
     literal_yield_eq28, literal_yield_net = _extract_eq28_and_net_yields(sol_tcr_literal, res_tcr_literal)
 
     # 4. Effect of tube intraparticle diffusion effectiveness factor eta_exo in {1.0, 0.7, 0.5, 0.35}
@@ -512,9 +672,9 @@ def run_khademi_benchmark(
             geom_bench, cat_var, cat_shell_bench, base_cfg.transport, sol_cfg,
             feed_t.y0, T0_tcr, feed_t.P0, feed_t.F_total0,
             feed_s.y0, T_endo_0_tcr, feed_s.P0, feed_s.F_total0,
-            kinetics_mode="benchmark_graaf", isobaric_shell=True
+            kinetics_mode="benchmark_graaf", isobaric_shell=True, use_real_gas_eos=False
         )
-        res_eta = evaluate_run_metrics(sol_eta, geom_bench, mode="cocurrent")
+        res_eta = evaluate_run_metrics(sol_eta, geom_bench, mode="cocurrent", use_real_gas_eos=False)
         eta_eq28, _ = _extract_eq28_and_net_yields(sol_eta, res_eta)
         eta_exo_sweep[f"eta_{eta_val}"] = {
             "yield_khademi_eq28": eta_eq28,
@@ -533,9 +693,9 @@ def run_khademi_benchmark(
             geom_bench, cat_exo_10, cat_shell_var, base_cfg.transport, sol_cfg,
             feed_t.y0, T0_tcr, feed_t.P0, feed_t.F_total0,
             feed_s.y0, T_endo_0_tcr, feed_s.P0, feed_s.F_total0,
-            kinetics_mode="benchmark_graaf", isobaric_shell=True
+            kinetics_mode="benchmark_graaf", isobaric_shell=True, use_real_gas_eos=False
         )
-        res_eta_endo = evaluate_run_metrics(sol_eta_endo, geom_bench, mode="cocurrent")
+        res_eta_endo = evaluate_run_metrics(sol_eta_endo, geom_bench, mode="cocurrent", use_real_gas_eos=False)
         eta_endo_eq28, _ = _extract_eq28_and_net_yields(sol_eta_endo, res_eta_endo)
         eta_endo_sweep[f"eta_{eta_endo_val}"] = {
             "yield_khademi_eq28": eta_endo_eq28,
@@ -544,8 +704,11 @@ def run_khademi_benchmark(
             "T_max": res_eta_endo["T_max_exo"]
         }
 
-    # 6. Axial Thiele Modulus and Dynamic Effectiveness Factor Analysis (Swarm Critic-06)
-    thiele_prof = calc_axial_thiele_profile(sol_tcr_thermo, geom_bench, cat_exo_10, cat_shell_bench)
+    # 6. Axial Thiele Modulus and Dynamic Effectiveness Factor Analysis (authentic Graaf benchmark rates!)
+    thiele_prof = calc_axial_thiele_profile(
+        sol_tcr_thermo, geom_bench, cat_exo_10, cat_shell_bench,
+        kinetics_mode="benchmark_graaf", bench_mode="khademi_thermo", use_real_gas_eos=False,
+    )
     thiele_analysis = {
         "tube_eta_mean": thiele_prof["eta_tube_mean"],
         "tube_eta_min": thiele_prof["eta_tube_min"],

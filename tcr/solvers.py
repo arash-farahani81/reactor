@@ -10,7 +10,8 @@ from scipy.integrate import solve_ivp, solve_bvp
 from scipy.interpolate import PchipInterpolator
 from .thermo import (
     R_GAS, calc_cp_species, calc_dH_rxn_meoh, calc_dH_rxn_rwgs, calc_dH_rxn_ch, MW,
-    is_use_real_gas_eos, calc_pr_eos, calc_pr_departure_thermo
+    is_use_real_gas_eos, calc_pr_eos, calc_pr_departure_thermo,
+    _calc_pr_mixture_H_dep, _parse_pr_composition,
 )
 from .geometry import ReactorGeometry
 from .config import CatalystBedConfig, TransportConfig, SolverConfig
@@ -28,6 +29,7 @@ SPECIES_SHELL = ['C6H12', 'C6H6', 'H2', 'Ar']
 # Exact tube reaction stoichiometries along SPECIES_TUBE = [H2, CO2, CO, CH3OH, H2O, CH4, N2]
 _NU_MEOH_TUBE = np.array([-3.0, -1.0, 0.0, 1.0, 1.0, 0.0, 0.0], dtype=float)
 _NU_RWGS_TUBE = np.array([-1.0, -1.0, 1.0, 0.0, 1.0, 0.0, 0.0], dtype=float)
+_NU_CH_SHELL = np.array([-1.0, 1.0, 3.0, 0.0], dtype=float)
 _PRESSURE_COLLAPSE_PA = 1.5e4
 
 
@@ -36,42 +38,71 @@ def _resolve_eos_flag(use_real_gas_eos: bool | None) -> bool:
     return bool(is_use_real_gas_eos()) if use_real_gas_eos is None else bool(use_real_gas_eos)
 
 
+def _calc_pr_dH_dep_dP(
+    T: float, P_Pa: float, y: np.ndarray, species_list: list[str]
+) -> float:
+    """Isothermal pressure derivative (d H_dep / d P)_{T,y} [J/(mol*Pa)] via central difference."""
+    comps, y_norm = _parse_pr_composition(y, species_list=species_list)
+    if len(comps) == 0 or float(P_Pa) <= 0.0:
+        return 0.0
+    T_K = max(float(T), 10.0)
+    P_val = float(P_Pa)
+    dP = max(1e-3 * P_val, 10.0)
+    P_minus = max(P_val - dP, 1.0)
+    P_plus = P_val + dP
+    H_plus, _, _ = _calc_pr_mixture_H_dep(T_K, P_plus, comps, y_norm)
+    H_minus, _, _ = _calc_pr_mixture_H_dep(T_K, P_minus, comps, y_norm)
+    return float((H_plus - H_minus) / (P_plus - P_minus))
+
+
 def _compute_tube_thermo_real_gas(
     T_exo: float, P_exo: float, F_exo: np.ndarray, y_exo: np.ndarray,
     dH_meoh_ig: float, dH_rwgs_ig: float, is_real_eos: bool
-) -> tuple[float, float, float, float]:
+) -> tuple[float, float, float, float, float]:
     """
-    Compute (FCp, dH_meoh, dH_rwgs, Z_exo) for the tube stream.
-    When is_real_eos=True, adds PR departure Cp_dep and partial molar enthalpy departures
-    sum(nu_i * H_bar_dep_i) to the energy balance alongside Z_exo for Ergun momentum.
+    Compute (FCp, dH_meoh, dH_rwgs, Z_exo, dHdP_exo) for the tube stream.
+    When is_real_eos=True, adds PR departure Cp_dep, partial molar enthalpy departures
+    sum(nu_i * H_bar_dep_i), and isothermal (dH_dep/dP)_T to the energy balance alongside Z_exo.
     """
     FCp_ig = sum(F_exo[i] * calc_cp_species(SPECIES_TUBE[i], T_exo) for i in range(7))
     if not is_real_eos:
-        return float(FCp_ig), float(dH_meoh_ig), float(dH_rwgs_ig), 1.0
+        return float(FCp_ig), float(dH_meoh_ig), float(dH_rwgs_ig), 1.0, 0.0
 
     F_tot = float(np.sum(F_exo))
     _, Cp_dep, H_bar_dep, Z_exo, _ = calc_pr_departure_thermo(
         T_exo, P_exo, y_exo, species_list=SPECIES_TUBE
     )
+    dHdP_exo = _calc_pr_dH_dep_dP(T_exo, P_exo, y_exo, SPECIES_TUBE)
     FCp_real = FCp_ig + F_tot * Cp_dep
     dH_meoh_real = dH_meoh_ig + float(np.dot(_NU_MEOH_TUBE, H_bar_dep))
     dH_rwgs_real = dH_rwgs_ig + float(np.dot(_NU_RWGS_TUBE, H_bar_dep))
-    return float(FCp_real), float(dH_meoh_real), float(dH_rwgs_real), float(Z_exo)
+    return float(FCp_real), float(dH_meoh_real), float(dH_rwgs_real), float(Z_exo), float(dHdP_exo)
 
 
-def _calc_shell_thermo_ergun_props(
+def _compute_shell_thermo_real_gas(
     T_endo: float, P_endo: float, F_endo: np.ndarray, y_endo: np.ndarray,
-    species_shell: list[str], is_real_eos: bool
-) -> tuple[float, float, float]:
-    """Return (Z_endo, mu_endo, mw_endo) with Wilke viscosity and PR Z_endo when active."""
+    species_shell: list[str], dH_ch_ig: float, is_real_eos: bool
+) -> tuple[float, float, float, float, float, float]:
+    """
+    Return (FCp_endo, dH_ch_eff, Z_endo, mu_endo, mw_endo, dHdP_endo) for the shell stream.
+    When is_real_eos=True, computes exact PR departure Cp_dep, partial molar departure
+    enthalpies sum(nu_i * H_bar_dep_i), isothermal (dH_dep/dP)_T, and Z_endo.
+    """
     n_sp = len(species_shell)
+    FCp_ig = sum(F_endo[i] * calc_cp_species(species_shell[i], T_endo) for i in range(n_sp))
     mw_endo = sum(y_endo[i] * MW[species_shell[i]] for i in range(n_sp))
     mu_endo = calc_shell_mu_wilke(T_endo, y_endo, species_list=species_shell)
-    if is_real_eos:
-        Z_endo, _ = calc_pr_eos(T_endo, P_endo, y_endo, species_list=species_shell, P_unit='Pa')
-    else:
-        Z_endo = 1.0
-    return float(Z_endo), float(mu_endo), float(mw_endo)
+    if not is_real_eos:
+        return float(FCp_ig), float(dH_ch_ig), 1.0, float(mu_endo), float(mw_endo), 0.0
+
+    F_tot = float(np.sum(F_endo))
+    _, Cp_dep, H_bar_dep, Z_endo, _ = calc_pr_departure_thermo(
+        T_endo, P_endo, y_endo, species_list=species_shell
+    )
+    dHdP_endo = _calc_pr_dH_dep_dP(T_endo, P_endo, y_endo, species_shell)
+    FCp_real = FCp_ig + F_tot * Cp_dep
+    dH_ch_real = dH_ch_ig + float(np.dot(_NU_CH_SHELL[:n_sp], H_bar_dep))
+    return float(FCp_real), float(dH_ch_real), float(Z_endo), float(mu_endo), float(mw_endo), float(dHdP_endo)
 
 
 def calc_tube_kinetics_radial_quadrature(T_exo: float, P_exo: float, y_exo: np.ndarray,
@@ -333,26 +364,27 @@ def cross_check_countercurrent_bvp(sol_picard: object, geom: ReactorGeometry,
             if len_endo > 3:
                 dS[10:7+len_endo, j] = 0.0
 
-            FCp_t, dH_meoh_eff, dH_rwgs_eff, Z_t = _compute_tube_thermo_real_gas(
+            FCp_t, dH_meoh_eff, dH_rwgs_eff, Z_t, dHdP_t = _compute_tube_thermo_real_gas(
                 T_t, P_t, F_t, y_t, dH_meoh, dH_rwgs, is_real_eos
             )
-            FCp_s = sum(F_s[i] * calc_cp_species(species_shell[i], T_s) for i in range(len_endo))
-            Q_rxn_t = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
-            dS[7+len_endo, j] = (Q_rxn_t - Q_wall) / max(FCp_t, 1e-3)
-            Q_rxn_s = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch
-            dS[8+len_endo, j] = - (Q_rxn_s + Q_wall) / max(FCp_s, 1e-3)
-
+            FCp_s, dH_ch_eff, Z_s, mu_s, mw_s, dHdP_s = _compute_shell_thermo_real_gas(
+                T_s, P_s, F_s, y_s, species_shell, dH_ch, is_real_eos
+            )
             mw_t = sum(y_t[i] * MW[SPECIES_TUBE[i]] for i in range(7))
             rho_t = (P_t * mw_t) / (Z_t * R_GAS * T_t)
             u_t = (Z_t * F_tot_t * R_GAS * T_t) / (P_t * geom.A_tube)
-            dS[9+len_endo, j] = calc_ergun_dp(u_t, rho_t, trans.mu_exo, cat_exo.dp, cat_exo.eps, Dh=geom.Dh_tube)
+            dP_t_dz = calc_ergun_dp(u_t, rho_t, trans.mu_exo, cat_exo.dp, cat_exo.eps, Dh=geom.Dh_tube)
+            dS[9+len_endo, j] = dP_t_dz
 
-            Z_s, mu_s, mw_s = _calc_shell_thermo_ergun_props(
-                T_s, P_s, F_s, y_s, species_shell, is_real_eos
-            )
             rho_s = (P_s * mw_s) / (Z_s * R_GAS * T_s)
             u_s = (Z_s * F_tot_s * R_GAS * T_s) / (P_s * geom.A_shell)
-            dS[10+len_endo, j] = - calc_ergun_dp(u_s, rho_s, mu_s, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+            dP_s_dz = - calc_ergun_dp(u_s, rho_s, mu_s, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+            dS[10+len_endo, j] = dP_s_dz
+
+            Q_rxn_t = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
+            dS[7+len_endo, j] = (Q_rxn_t - Q_wall - F_tot_t * dHdP_t * dP_t_dz) / max(FCp_t, 1e-3)
+            Q_rxn_s = geom.A_shell * cat_endo.rho_b * (-dH_ch_eff) * r_ch
+            dS[8+len_endo, j] = (-Q_rxn_s - Q_wall - F_tot_s * dHdP_s * dP_s_dz) / max(FCp_s, 1e-3)
         return dS
 
     def bvp_bc(ya, yb):
@@ -494,18 +526,18 @@ def solve_conventional(geom: ReactorGeometry, cat: CatalystBedConfig, trans: Tra
         dF[5] = 0.0
         dF[6] = 0.0
 
-        # Exact energy balance with PR Cp_dep & H_bar_dep when use_real_gas_eos=True
-        FCp, dH_meoh_eff, dH_rwgs_eff, Z = _compute_tube_thermo_real_gas(
+        # Exact energy balance with PR Cp_dep, H_bar_dep, and (dH_dep/dP)_T when use_real_gas_eos=True
+        FCp, dH_meoh_eff, dH_rwgs_eff, Z, dHdP = _compute_tube_thermo_real_gas(
             T_exo, P_exo, F_exo, y_exo, dH_meoh, dH_rwgs, is_real_eos
         )
-        Q_rxn = geom.A_tube * cat.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
-        dT = (Q_rxn - Q_wall) / max(FCp, 1e-3)
-
         # Ergun pressure drop with PR-EOS compressibility and Eisfeld-Schnitzlein wall effect
         mw_avg = sum(y_exo[i] * MW[SPECIES_TUBE[i]] for i in range(7))
         rho_g = (P_exo * mw_avg) / (Z * R_GAS * T_exo)
         u_s = (Z * F_tot * R_GAS * T_exo) / (P_exo * geom.A_tube)
         dP = calc_ergun_dp(u_s, rho_g, trans.mu_exo, cat.dp, cat.eps, Dh=geom.Dh_tube)
+
+        Q_rxn = geom.A_tube * cat.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
+        dT = (Q_rxn - Q_wall - F_tot * dHdP * dP) / max(FCp, 1e-3)
 
         return np.concatenate([dF, [dT, dP]])
 
@@ -645,16 +677,12 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         dF_endo[1] = geom.A_shell * cat_endo.rho_b * (r_ch)
         dF_endo[2] = geom.A_shell * cat_endo.rho_b * (3.0 * r_ch)
 
-        FCp_exo, dH_meoh_eff, dH_rwgs_eff, Z_exo = _compute_tube_thermo_real_gas(
+        FCp_exo, dH_meoh_eff, dH_rwgs_eff, Z_exo, dHdP_exo = _compute_tube_thermo_real_gas(
             T_exo, P_exo, F_exo, y_exo, dH_meoh, dH_rwgs, is_real_eos
         )
-        FCp_endo = sum(F_endo[i] * calc_cp_species(species_shell[i], T_endo) for i in range(len_endo))
-
-        Q_rxn_exo = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
-        dT_exo = (Q_rxn_exo - Q_wall) / max(FCp_exo, 1e-3)
-
-        Q_rxn_endo = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch
-        dT_endo = (Q_rxn_endo + Q_wall) / max(FCp_endo, 1e-3)
+        FCp_endo, dH_ch_eff, Z_endo, mu_endo, mw_endo, dHdP_endo = _compute_shell_thermo_real_gas(
+            T_endo, P_endo, F_endo, y_endo, species_shell, dH_ch, is_real_eos
+        )
 
         # Ergun pressure drops with PR-EOS compressibility and Eisfeld-Schnitzlein wall effect
         mw_exo = sum(y_exo[i] * MW[SPECIES_TUBE[i]] for i in range(7))
@@ -665,12 +693,15 @@ def solve_cocurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_endo:
         if isobaric_shell:
             dP_endo = 0.0
         else:
-            Z_endo, mu_endo, mw_endo = _calc_shell_thermo_ergun_props(
-                T_endo, P_endo, F_endo, y_endo, species_shell, is_real_eos
-            )
             rho_endo = (P_endo * mw_endo) / (Z_endo * R_GAS * T_endo)
             u_endo = (Z_endo * F_endo_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
             dP_endo = calc_ergun_dp(u_endo, rho_endo, mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+
+        Q_rxn_exo = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
+        dT_exo = (Q_rxn_exo - Q_wall - F_exo_tot * dHdP_exo * dP_exo) / max(FCp_exo, 1e-3)
+
+        Q_rxn_endo = geom.A_shell * cat_endo.rho_b * (-dH_ch_eff) * r_ch
+        dT_endo = (Q_rxn_endo + Q_wall - F_endo_tot * dHdP_endo * dP_endo) / max(FCp_endo, 1e-3)
 
         return np.concatenate([dF_exo, dF_endo, [dT_exo, dT_endo, dP_exo, dP_endo]])
 
@@ -835,16 +866,16 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
             dF[3] = geom.A_tube * cat_exo.rho_b * (r_meoh)
             dF[4] = geom.A_tube * cat_exo.rho_b * (r_meoh + r_rwgs)
 
-            FCp, dH_meoh_eff, dH_rwgs_eff, Z_exo = _compute_tube_thermo_real_gas(
+            FCp, dH_meoh_eff, dH_rwgs_eff, Z_exo, dHdP = _compute_tube_thermo_real_gas(
                 T_exo, P_exo, F_exo, y_exo, dH_meoh, dH_rwgs, is_real_eos
             )
-            Q_rxn = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
-            dT = (Q_rxn - Q_wall) / max(FCp, 1e-3)
-
             mw_exo = sum(y_exo[i] * MW[SPECIES_TUBE[i]] for i in range(7))
             rho_g = (P_exo * mw_exo) / (Z_exo * R_GAS * T_exo)
             u_s = (Z_exo * F_tot * R_GAS * T_exo) / (P_exo * geom.A_tube)
             dP = calc_ergun_dp(u_s, rho_g, trans.mu_exo, cat_exo.dp, cat_exo.eps, Dh=geom.Dh_tube)
+
+            Q_rxn = geom.A_tube * cat_exo.rho_b * ((-dH_meoh_eff) * r_meoh + (-dH_rwgs_eff) * r_rwgs)
+            dT = (Q_rxn - Q_wall - F_tot * dHdP * dP) / max(FCp, 1e-3)
 
             return np.concatenate([dF, [dT, dP]])
 
@@ -900,19 +931,18 @@ def solve_countercurrent(geom: ReactorGeometry, cat_exo: CatalystBedConfig, cat_
                                  geom, cat_exo, cat_endo, trans, ho_factor=ho_factor)
             Q_wall = U_local * geom.a_H * (T_t - T_endo)
 
-            FCp = sum(F_endo[i] * calc_cp_species(species_shell[i], T_endo) for i in range(len_endo))
-            Q_rxn = geom.A_shell * cat_endo.rho_b * (-dH_ch) * r_ch
-            dT = (Q_rxn + Q_wall) / max(FCp, 1e-3)
-
+            FCp, dH_ch_eff, Z_endo, mu_endo, mw_endo, dHdP = _compute_shell_thermo_real_gas(
+                T_endo, P_endo, F_endo, y_endo, species_shell, dH_ch, is_real_eos
+            )
             if isobaric_shell:
                 dP = 0.0
             else:
-                Z_endo, mu_endo, mw_endo = _calc_shell_thermo_ergun_props(
-                    T_endo, P_endo, F_endo, y_endo, species_shell, is_real_eos
-                )
                 rho_g = (P_endo * mw_endo) / (Z_endo * R_GAS * T_endo)
                 u_s = (Z_endo * F_tot * R_GAS * T_endo) / (P_endo * geom.A_shell)
                 dP = calc_ergun_dp(u_s, rho_g, mu_endo, cat_endo.dp, cat_endo.eps, Dh=geom.Dh_shell)
+
+            Q_rxn = geom.A_shell * cat_endo.rho_b * (-dH_ch_eff) * r_ch
+            dT = (Q_rxn + Q_wall - F_tot * dHdP * dP) / max(FCp, 1e-3)
 
             return np.concatenate([dF, [dT, dP]])
 
