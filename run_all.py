@@ -14,6 +14,8 @@ Executes:
 ========================================================================================
 """
 
+import argparse
+import json
 import sys
 import os
 import time
@@ -500,6 +502,11 @@ def main():
         "process_thermal_duties": process_duties,
         "battery_limit_energy": battery_limit_energy,
         "wall_channeling_eps_045": bed_lifting_wall_channeling,
+        "pareto_front": {
+            "F_pareto": np.asarray(opt_res["F_pareto"], dtype=float).tolist(),
+            "X_pareto": np.asarray(opt_res["X_pareto"], dtype=float).tolist(),
+            "knee_idx": int(opt_res["knee_idx"]),
+        },
         "sensitivity_analysis": sens_results_export
     }
 
@@ -518,14 +525,18 @@ def main():
         use_real_gas_eos=is_real_eos
     )
 
-    plot_reactor_schematic(out_path="figures/reactor_schematic.png")
+    plot_reactor_schematic(
+        out_path="figures/reactor_schematic.png", results_dict=master_ssot, cfg=cfg
+    )
     plot_reactor_results(
         sol_co_base, geom, otp_audit=otp_audit, metrics_dict=master_ssot,
         sol_cmr_opt=sol_cmr_opt, sol_knee=sol_knee, out_path="figures/reactor_results.png"
     )
     plot_multiphysics_profiles(
         sol_co_base, sol_ct_base, sol_cmr_base, geom,
-        sol_knee=sol_knee, sol_cmr_opt=sol_cmr_opt, out_path="figures/tcr_multiphysics_profiles.png"
+        sol_knee=sol_knee, sol_cmr_opt=sol_cmr_opt,
+        metrics_dict=master_ssot, rho_b_shell=cfg.cat_shell.rho_b, cfg=cfg,
+        out_path="figures/tcr_multiphysics_profiles.png"
     )
     plot_comparison_coupled_vs_conventional(
         sol_co_base, sol_cmr_base, metrics_dict=master_ssot,
@@ -554,6 +565,148 @@ def main():
     print(f"  PIPELINE COMPLETED SUCCESSFULLY IN {time.time() - t_start_total:.2f} SECONDS! ✓")
     print("=" * 85)
 
+
+def run_plots_only(results_path: str = "simulation_results.json") -> None:
+    """
+    Fast figure regeneration mode (`python run_all.py --plots-only`):
+    Loads frozen simulation_results.json, recomputes only the single-trajectory axial
+    profiles using the saved decision variables, and regenerates figures inside figures/.
+    """
+    if not os.path.exists(results_path):
+        raise FileNotFoundError(
+            f"{results_path} not found. Run `python run_all.py` first before `--plots-only`."
+        )
+
+    t0 = time.time()
+    print("=" * 85)
+    print("  TCR FAST FIGURE REGENERATION MODE (--plots-only)")
+    print("=" * 85)
+
+    with open(results_path, "r", encoding="utf-8") as f:
+        master_ssot = json.load(f)
+
+    cfg = load_config("config.yaml")
+    geom = ReactorGeometry(cfg.geometry)
+    is_real_eos = bool(cfg.use_real_gas_eos)
+
+    res_cmr_opt = master_ssot["conventional_optimized"]
+    knee_res = master_ssot["tcr_nsga2_optimum"]
+    knee_vars = knee_res["decision_variables"]
+    otp_audit = master_ssot.get("otp_and_eos_audit")
+    battery_limit = master_ssot.get("battery_limit_energy")
+    sens_export = master_ssot.get("sensitivity_analysis", {})
+
+    print("\n[1/2] Recomputing single-trajectory axial profiles from saved decision variables...")
+    sol_cmr_base = solve_conventional(
+        geom, cfg.cat_tube, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf",
+        use_dynamic_thiele=cfg.use_dynamic_thiele, use_real_gas_eos=is_real_eos
+    )
+    sol_cmr_opt = solve_conventional(
+        geom, cfg.cat_tube, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, float(res_cmr_opt["T_exo_0"]), cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        T_coolant=float(res_cmr_opt["T_coolant"]), kinetics_mode="production_vbf",
+        use_dynamic_thiele=cfg.use_dynamic_thiele, use_real_gas_eos=is_real_eos
+    )
+    sol_co_base = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
+    )
+    sol_ct_base, _ = solve_countercurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
+    )
+    has_inert = "y_inert_shell" in cfg.optimization.bounds
+    x_knee_vec = [
+        float(knee_vars["T_exo_0_K"]),
+        float(knee_vars["T_endo_0_K"]),
+        float(knee_vars["F_endo_mol_s"]),
+        float(knee_vars["P_endo_0_bar"]) * 1e5,
+    ]
+    if has_inert and "y_inert_shell" in knee_vars:
+        x_knee_vec.append(float(knee_vars["y_inert_shell"]))
+    y_shell_knee = _build_shell_feed(cfg, x_knee_vec, has_inert)
+    sol_knee = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, x_knee_vec[0], cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        y_shell_knee, x_knee_vec[1], x_knee_vec[3], x_knee_vec[2],
+        kinetics_mode="production_vbf", use_dynamic_thiele=cfg.use_dynamic_thiele,
+        use_real_gas_eos=is_real_eos
+    )
+
+    print("\n[2/2] Regenerating Q1 figures (600 DPI PNG + vector PDF) inside figures/...")
+    plot_reactor_schematic(
+        out_path="figures/reactor_schematic.png", results_dict=master_ssot, cfg=cfg
+    )
+    plot_reactor_results(
+        sol_co_base, geom, otp_audit=otp_audit, metrics_dict=master_ssot,
+        sol_cmr_opt=sol_cmr_opt, sol_knee=sol_knee, out_path="figures/reactor_results.png"
+    )
+    plot_multiphysics_profiles(
+        sol_co_base, sol_ct_base, sol_cmr_base, geom,
+        sol_knee=sol_knee, sol_cmr_opt=sol_cmr_opt,
+        metrics_dict=master_ssot, rho_b_shell=cfg.cat_shell.rho_b, cfg=cfg,
+        out_path="figures/tcr_multiphysics_profiles.png"
+    )
+    plot_comparison_coupled_vs_conventional(
+        sol_co_base, sol_cmr_base, metrics_dict=master_ssot,
+        battery_limit=battery_limit, out_path="figures/comparison_coupled_vs_conventional.png"
+    )
+
+    pf = master_ssot.get("pareto_front")
+    if isinstance(pf, dict) and "F_pareto" in pf and "X_pareto" in pf:
+        opt_res_plot = {
+            "F_pareto": np.asarray(pf["F_pareto"], dtype=float),
+            "X_pareto": np.asarray(pf["X_pareto"], dtype=float),
+            "knee_idx": int(pf.get("knee_idx", 0)),
+            "knee_results": knee_res,
+        }
+        plot_pareto_frontier(
+            opt_res_plot, metrics_dict=master_ssot, otp_audit=otp_audit,
+            out_path="figures/nsga2_pareto_front.png"
+        )
+    elif os.path.exists("figures/nsga2_pareto_front.png") and os.path.exists("figures/nsga2_pareto_front.pdf"):
+        print("  ℹ Preserving existing converged 80x60 figures/nsga2_pareto_front.{png,pdf} (F_pareto/X_pareto not stored in frozen JSON).")
+    else:
+        max_m = master_ssot.get("nsga2_pareto_max_meoh", {})
+        max_vars = max_m.get("decision_variables", {})
+        F_stub = [[-float(knee_res["yield_net_COx"]), -float(knee_res["Benzene_rate_plant"]), float(knee_res["T_max_exo"])]]
+        X_stub = [x_knee_vec[:4]]
+        if max_vars:
+            F_stub.append([-float(max_m["yield_net_COx"]), -float(max_m["Benzene_rate_plant"]), float(max_m["T_max_exo"])])
+            X_stub.append([
+                float(max_vars["T_exo_0_K"]),
+                float(max_vars["T_endo_0_K"]),
+                float(max_vars["F_endo_total_0_mol_s"]),
+                float(max_vars["P_endo_0_bar"]) * 1e5,
+            ])
+        plot_pareto_frontier(
+            {"F_pareto": np.array(F_stub), "X_pareto": np.array(X_stub), "knee_idx": 0, "knee_results": knee_res},
+            metrics_dict=master_ssot, otp_audit=otp_audit, out_path="figures/nsga2_pareto_front.png"
+        )
+
+    plot_sensitivity_analysis(
+        sens_export, metrics_dict=master_ssot, out_path="figures/sensitivity_analysis.png"
+    )
+    print(f"\n  ✓ --plots-only completed in {time.time() - t0:.2f}s!")
+
+
 if __name__ == "__main__":
-    from tcr.config import CatalystBedConfig
-    main()
+    parser = argparse.ArgumentParser(description="TCR Engineering Simulation Pipeline")
+    parser.add_argument(
+        "--plots-only",
+        action="store_true",
+        help="Regenerate publication figures in ~15s from frozen simulation_results.json without re-running NSGA-II.",
+    )
+    args = parser.parse_args()
+    if args.plots_only:
+        run_plots_only()
+    else:
+        main()

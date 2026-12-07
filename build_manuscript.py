@@ -13,7 +13,9 @@ Rules:
 
 import json
 import re
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Sequence, Tuple
+
+from tcr.config import load_config
 
 
 def load_results(path: str = "simulation_results.json") -> Dict[str, Any]:
@@ -32,21 +34,31 @@ def _require(mapping: Dict[str, Any], key: str, path_desc: str) -> Any:
     return mapping[key]
 
 
-def _calc_shell_outlet_mol_pct(run_dict: Dict[str, Any], run_name: str) -> Tuple[float, float, float]:
-    """Derive shell outlet (C6H12, C6H6, H2) mol% strictly from saved JSON outputs."""
+def _calc_shell_outlet_mol_pct(
+    run_dict: Dict[str, Any], run_name: str, shell_y0: Sequence[float] | None = None
+) -> Tuple[float, float, float]:
+    """Derive shell outlet (C6H12, C6H6, H2) mol% strictly from saved JSON outputs and configured feed y0."""
     if "y_H2_out_total" in run_dict and "y_CH_out" in run_dict and "y_B_out" in run_dict:
         return (
             float(run_dict["y_CH_out"]) * 100.0,
             float(run_dict["y_B_out"]) * 100.0,
             float(run_dict["y_H2_out_total"]) * 100.0,
         )
-    # Exact stoichiometric closure for production shell feed y0 = [0.95 C6H12, 0.00 C6H6, 0.05 H2]
+    y0_arr = list(shell_y0) if shell_y0 is not None else list(load_config("config.yaml").feed_shell.y0)
+    y_ch0 = float(y0_arr[0])
+    y_b0 = float(y0_arr[1]) if len(y0_arr) > 1 else 0.0
+    y_h2_0 = float(y0_arr[2]) if len(y0_arr) > 2 else 0.0
+    y_tot0 = float(sum(y0_arr))
     X_CH_pct = float(_require(run_dict, "X_CH", f"{run_name}.X_CH"))
     x = X_CH_pct / 100.0
-    tot = 1.0 + 2.85 * x
-    y_ch = 0.95 * (1.0 - x) / tot * 100.0
-    y_b = 0.95 * x / tot * 100.0
-    y_h2 = float(run_dict["y_H2_out_total"]) * 100.0 if "y_H2_out_total" in run_dict else (0.05 + 2.85 * x) / tot * 100.0
+    tot = y_tot0 + 2.0 * y_ch0 * x
+    y_ch = y_ch0 * (1.0 - x) / tot * 100.0
+    y_b = (y_b0 + y_ch0 * x) / tot * 100.0
+    y_h2 = (
+        float(run_dict["y_H2_out_total"]) * 100.0
+        if "y_H2_out_total" in run_dict
+        else (y_h2_0 + 3.0 * y_ch0 * x) / tot * 100.0
+    )
     return y_ch, y_b, y_h2
 
 
@@ -135,15 +147,16 @@ def _build_ho_sensitivity_table(sens: Dict[str, Any]) -> str:
         )
 
     header = [
-        "**Table 8.** Sensitivity of the NSGA-II TCR knee point to $\\pm 30\\%$ perturbations in the shell-side heat-transfer scaling factor ($F_{\\text{exo},0} = 0.640\\text{ mol/s}$, constant effectiveness factor $\\eta_{\\text{exo}} = 0.35$).",
+        "**Table 8.** Sensitivity of the NSGA-II TCR knee point to $\\pm 30\\%$ scaling perturbations on the overall shell-side effective heat-transfer coefficient $h_{o,\\text{eff}}$ ($F_{\\text{exo},0} = 0.640\\text{ mol/s}$, constant effectiveness factor $\\eta_{\\text{exo}} = 0.35$).",
         "",
-        "| Shell $h_{w,\\text{shell}}$ Multiplier | Mean $\\bar{U}$ ($\\text{W/(m}^2\\cdot\\text{K)}$) | Wall Heat $Q_{\\text{wall}}$ ($\\text{MW}_{\\text{th}}$) | Net MeOH Yield (%) | $\\text{C}_6\\text{H}_{12}$ Conv. (%) | Peak Bulk $T_{\\text{max,exo}}$ (K) | Peak Centerline $T_{\\text{cl,max}}$ (K) |",
+        "| Shell $h_{o,\\text{eff}}$ Scaling Factor | Mean $\\bar{U}$ ($\\text{W/(m}^2\\cdot\\text{K)}$) | Wall Heat $Q_{\\text{wall}}$ ($\\text{MW}_{\\text{th}}$) | Net MeOH Yield (%) | $\\text{C}_6\\text{H}_{12}$ Conv. (%) | Peak Bulk $T_{\\text{max,exo}}$ (K) | Peak Centerline $T_{\\text{cl,max}}$ (K) |",
         "| :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
     ]
     return "\n".join(header + rows)
 
 
 def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
+    cfg = load_config("config.yaml")
     c_base = _require(results, "conventional_baseline", "conventional_baseline")
     c_opt = _require(results, "conventional_optimized", "conventional_optimized")
     co = _require(results, "cocurrent_baseline", "cocurrent_baseline")
@@ -152,8 +165,12 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
     duties = _require(results, "process_thermal_duties", "process_thermal_duties")
     bench = _require(results, "benchmark_khademi_2009", "benchmark_khademi_2009")
     sens = _require(results, "sensitivity_analysis", "sensitivity_analysis")
+    max_meoh = _require(results, "nsga2_pareto_max_meoh", "nsga2_pareto_max_meoh")
+    nsga2_conv = _require(results, "nsga2_convergence", "nsga2_convergence")
+    ct_audit = _require(results, "countercurrent_feasibility_audit", "countercurrent_feasibility_audit")
 
     knee_vars = _require(knee, "decision_variables", "tcr_nsga2_optimum.decision_variables")
+    shell_y0_cfg = list(cfg.feed_shell.y0)
 
     # Shell outlet pressures directly from simulation metrics
     co_P_shell_out = float(_require(co, "P_shell_out", "cocurrent_baseline.P_shell_out"))
@@ -190,10 +207,10 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
     delta_cmr_yield_net = (c_opt_y_net - c_base_y_net) / max(c_base_y_net, 1e-12) * 100.0
     tcr_vs_cmr_opt_yield_net_delta_pp = knee_y_net - c_opt_y_net
 
-    # Shell outlet compositions
-    co_ych, co_yb, co_yh2 = _calc_shell_outlet_mol_pct(co, "cocurrent_baseline")
-    ct_ych, ct_yb, ct_yh2 = _calc_shell_outlet_mol_pct(counter, "countercurrent_baseline")
-    kn_ych, kn_yb, kn_yh2 = _calc_shell_outlet_mol_pct(knee, "tcr_nsga2_optimum")
+    # Shell outlet compositions (computed dynamically against config feed_shell.y0 or saved JSON outlets)
+    co_ych, co_yb, co_yh2 = _calc_shell_outlet_mol_pct(co, "cocurrent_baseline", shell_y0_cfg)
+    ct_ych, ct_yb, ct_yh2 = _calc_shell_outlet_mol_pct(counter, "countercurrent_baseline", shell_y0_cfg)
+    kn_ych, kn_yb, kn_yh2 = _calc_shell_outlet_mol_pct(knee, "tcr_nsga2_optimum", shell_y0_cfg)
 
     # Battery-limit thermal (MW_th), cooling-water (MW_cw), and electrical (MW_e) duties strictly separated by First-Law quality
     ble = results.get("battery_limit_energy")
@@ -251,24 +268,33 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
 
     otp_035_net = float(_require(otp_035, "otp_yield_net", "otp_and_eos_audit.eta_0.35.otp_yield_net"))
     otp_035_eq28 = float(_require(otp_035, "otp_yield_eq28", "otp_and_eos_audit.eta_0.35.otp_yield_eq28"))
+    otp_035_cl_net = float(_require(otp_035, "otp_cl_constrained_yield_net", "otp_and_eos_audit.eta_0.35.otp_cl_constrained_yield_net"))
+    otp_035_cl_eq28 = float(_require(otp_035, "otp_cl_constrained_yield_eq28", "otp_and_eos_audit.eta_0.35.otp_cl_constrained_yield_eq28"))
+    otp_035_cl_Tmax = float(_require(otp_035, "otp_cl_constrained_T_cl_max", "otp_and_eos_audit.eta_0.35.otp_cl_constrained_T_cl_max"))
     iso_035_net = float(_require(otp_035, "best_isothermal_yield_net", "otp_and_eos_audit.eta_0.35.best_isothermal_yield_net"))
     iso_035_eq28 = float(_require(otp_035, "best_isothermal_yield_eq28", "otp_and_eos_audit.eta_0.35.best_isothermal_yield_eq28"))
     otp_035_nodes = _require(otp_035, "otp_T_nodes", "otp_and_eos_audit.eta_0.35.otp_T_nodes")
 
     otp_100_net = float(_require(otp_100, "otp_yield_net", "otp_and_eos_audit.eta_1.0.otp_yield_net"))
     otp_100_eq28 = float(_require(otp_100, "otp_yield_eq28", "otp_and_eos_audit.eta_1.0.otp_yield_eq28"))
+    otp_100_cl_net = float(_require(otp_100, "otp_cl_constrained_yield_net", "otp_and_eos_audit.eta_1.0.otp_cl_constrained_yield_net"))
+    otp_100_cl_eq28 = float(_require(otp_100, "otp_cl_constrained_yield_eq28", "otp_and_eos_audit.eta_1.0.otp_cl_constrained_yield_eq28"))
+    otp_100_cl_Tmax = float(_require(otp_100, "otp_cl_constrained_T_cl_max", "otp_and_eos_audit.eta_1.0.otp_cl_constrained_T_cl_max"))
     iso_100_net = float(_require(otp_100, "best_isothermal_yield_net", "otp_and_eos_audit.eta_1.0.best_isothermal_yield_net"))
     iso_100_eq28 = float(_require(otp_100, "best_isothermal_yield_eq28", "otp_and_eos_audit.eta_1.0.best_isothermal_yield_eq28"))
     otp_100_nodes = _require(otp_100, "otp_T_nodes", "otp_and_eos_audit.eta_1.0.otp_T_nodes")
 
     cmr_opt_vs_otp_gap = otp_035_net - c_opt_y_net
     tcr_knee_vs_otp_gap = otp_035_net - knee_y_net
-    cmr_opt_vs_iso_gap = iso_035_net - c_opt_y_net
+    cmr_opt_vs_cl_otp_diff = c_opt_y_net - otp_035_cl_net
+    tcr_knee_vs_cl_otp_gap = otp_035_cl_net - knee_y_net
+    cmr_opt_above_iso_pp = c_opt_y_net - iso_035_net
 
     eos_diff_pp = float(_require(eos_cmp, "diff_pct_points", "otp_and_eos_audit.eos_comparison.diff_pct_points"))
     eos_cmr_blk = _require(eos_cmp, "cmr_optimized", "eos_comparison.cmr_optimized")
     eos_cmr_kphi = _require(eos_cmr_blk, "pr_eos_kphi_z_only", "eos_comparison.cmr_optimized.pr_eos_kphi_z_only")
     eos_cmr_full = _require(eos_cmr_blk, "pr_eos_full_fugacity", "eos_comparison.cmr_optimized.pr_eos_full_fugacity")
+    eos_cmr_reopt = _require(eos_cmr_blk, "pr_eos_full_fugacity_constrained", "eos_comparison.cmr_optimized.pr_eos_full_fugacity_constrained")
     eos_tcr_blk = _require(eos_cmp, "tcr_knee", "eos_comparison.tcr_knee")
     eos_tcr_ideal = _require(eos_tcr_blk, "ideal", "eos_comparison.tcr_knee.ideal")
     eos_tcr_kphi = _require(eos_tcr_blk, "pr_eos_kphi_z_only", "eos_comparison.tcr_knee.pr_eos_kphi_z_only")
@@ -289,12 +315,15 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
 
     # Fixed equal-throughput feed rate (locked at design F_exo_0)
     F_exo_locked = float(_require(knee_vars, "F_exo_mol_s", "tcr_nsga2_optimum.decision_variables.F_exo_mol_s"))
+    c_base_T_exo_0 = float(c_base["T_exo_0"]) if "T_exo_0" in c_base else float(cfg.feed_tube.T0)
+    c_base_T_coolant = float(c_base["T_coolant"]) if "T_coolant" in c_base else float(cfg.transport.T_coolant)
+    duties_knee = _require(duties, "tcr_nsga2_optimum", "process_thermal_duties.tcr_nsga2_optimum")
 
     rep: Dict[str, str] = {
         # --- Conventional Baseline ---
-        "conventional_baseline.T_exo_0": f"{float(c_base.get('T_exo_0', 503.15)):.2f}",
-        "conventional_baseline.T_coolant": f"{float(c_base.get('T_coolant', 503.15)):.2f}",
-        "conventional_baseline.F_exo_0": f"{float(c_base.get('F_exo_total_0', F_exo_locked)):.3f}",
+        "conventional_baseline.T_exo_0": f"{c_base_T_exo_0:.2f}",
+        "conventional_baseline.T_coolant": f"{c_base_T_coolant:.2f}",
+        "conventional_baseline.F_exo_0": f"{float(_require(c_base, 'F_exo_total_0', 'conventional_baseline.F_exo_total_0')):.3f}",
         "conventional_baseline.MeOH_rate_net_plant": f"{float(_require(c_base, 'MeOH_rate_net_plant', 'conventional_baseline.MeOH_rate_net_plant')):.2f}",
         "conventional_baseline.daily_meoh_ton": f"{float(_require(c_base, 'daily_meoh_ton', 'conventional_baseline.daily_meoh_ton')):.2f}",
         "conventional_baseline.X_CO2": f"{float(_require(c_base, 'X_CO2', 'conventional_baseline.X_CO2')):.2f}",
@@ -328,6 +357,11 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "conventional_optimized.syngas_preheat_duty_MW": f"{c_opt_syngas_preheat_MW:.2f}",
         "conventional_optimized.Q_flash_condenser_MW": f"{c_opt_flash_MW:.2f}",
         "conventional_optimized.enthalpy_err_tube_pct": f"{float(_require(c_opt, 'enthalpy_err_tube_pct', 'conventional_optimized.enthalpy_err_tube_pct')):.4f}",
+        "conventional_optimized.P_steam_jacket_bar": f"{float(_require(c_opt, 'P_steam_jacket_bar', 'conventional_optimized.P_steam_jacket_bar')):.2f}",
+        "conventional_optimized.hoop_stress_operating_MPa": f"{float(_require(c_opt, 'hoop_stress_operating_MPa', 'conventional_optimized.hoop_stress_operating_MPa')):.2f}",
+        "conventional_optimized.asme_margin_operating": f"{float(_require(c_opt, 'asme_margin_operating', 'conventional_optimized.asme_margin_operating')):.2f}",
+        "conventional_optimized.hoop_stress_MPa": f"{float(_require(c_opt, 'hoop_stress_MPa', 'conventional_optimized.hoop_stress_MPa')):.2f}",
+        "conventional_optimized.asme_safety_factor": f"{float(_require(c_opt, 'asme_safety_factor', 'conventional_optimized.asme_safety_factor')):.2f}",
 
         # --- TCR Co-Current Baseline ---
         "cocurrent_baseline.F_exo_0": f"{float(co.get('F_exo_total_0', F_exo_locked)):.3f}",
@@ -430,7 +464,9 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "tcr_vs_cmr_opt_yield_net_delta_pp": _format_signed(tcr_vs_cmr_opt_yield_net_delta_pp, 2),
         "cmr_opt_vs_otp_eta035_gap_pp": f"{cmr_opt_vs_otp_gap:.2f}",
         "tcr_knee_vs_otp_eta035_gap_pp": f"{tcr_knee_vs_otp_gap:.2f}",
-        "cmr_opt_vs_iso_eta035_gap_pp": f"{cmr_opt_vs_iso_gap:.2f}",
+        "cmr_opt_vs_cl_otp_eta035_pp": _format_signed(cmr_opt_vs_cl_otp_diff, 2),
+        "tcr_knee_vs_cl_otp_eta035_gap_pp": f"{tcr_knee_vs_cl_otp_gap:.2f}",
+        "cmr_opt_above_iso_eta035_pp": _format_signed(cmr_opt_above_iso_pp, 2),
         "tcr_knee_unconverted_ch_pct": f"{100.0 - float(_require(knee, 'X_CH', 'tcr_nsga2_optimum.X_CH')):.2f}",
         "tcr_knee_delta_T_radial_K": f"{(knee_T_center - knee_T_max):.2f}",
         "cmr_opt_delta_T_radial_K": f"{(c_opt_T_center - c_opt_T_max):.2f}",
@@ -477,19 +513,43 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "benchmark.thiele.shell_Phi_max": f"{float(_require(thiele, 'shell_Phi_max', 'benchmark_khademi_2009.thiele_analysis.shell_Phi_max')):.2f}",
 
         # --- OTP Theoretical Ceiling & PR-EOS Audit ---
-        "otp.eta035.best_T_iso": f"{float(_require(otp_035, 'best_T_iso', 'otp_and_eos_audit.eta_0.35.best_T_iso')):.1f}",
+        "otp.eta035.best_T_iso": f"{float(_require(otp_035, 'best_T_iso', 'otp_and_eos_audit.eta_0.35.best_T_iso')):.2f}",
         "otp.eta035.best_iso_net": f"{iso_035_net:.2f}",
         "otp.eta035.best_iso_eq28": f"{iso_035_eq28:.2f}",
         "otp.eta035.otp_net": f"{otp_035_net:.2f}",
         "otp.eta035.otp_eq28": f"{otp_035_eq28:.2f}",
+        "otp.eta035.cl_constrained_net": f"{otp_035_cl_net:.2f}",
+        "otp.eta035.cl_constrained_eq28": f"{otp_035_cl_eq28:.2f}",
+        "otp.eta035.cl_constrained_T_cl_max": f"{otp_035_cl_Tmax:.2f}",
         "otp.eta035.otp_nodes_str": ", ".join(f"{float(t):.1f}" for t in otp_035_nodes),
 
-        "otp.eta100.best_T_iso": f"{float(_require(otp_100, 'best_T_iso', 'otp_and_eos_audit.eta_1.0.best_T_iso')):.1f}",
+        "otp.eta100.best_T_iso": f"{float(_require(otp_100, 'best_T_iso', 'otp_and_eos_audit.eta_1.0.best_T_iso')):.2f}",
         "otp.eta100.best_iso_net": f"{iso_100_net:.2f}",
         "otp.eta100.best_iso_eq28": f"{iso_100_eq28:.2f}",
         "otp.eta100.otp_net": f"{otp_100_net:.2f}",
         "otp.eta100.otp_eq28": f"{otp_100_eq28:.2f}",
+        "otp.eta100.cl_constrained_net": f"{otp_100_cl_net:.2f}",
+        "otp.eta100.cl_constrained_eq28": f"{otp_100_cl_eq28:.2f}",
+        "otp.eta100.cl_constrained_T_cl_max": f"{otp_100_cl_Tmax:.2f}",
         "otp.eta100.otp_nodes_str": ", ".join(f"{float(t):.1f}" for t in otp_100_nodes),
+
+        # --- Converged 80x60 NSGA-II & Counter-Current Feasibility Audit ---
+        "nsga2.pop_size": f"{int(_require(nsga2_conv, 'pop_size', 'nsga2_convergence.pop_size'))}",
+        "nsga2.n_gen": f"{int(_require(nsga2_conv, 'n_gen', 'nsga2_convergence.n_gen'))}",
+        "nsga2.final_hv": f"{float(_require(nsga2_conv, 'final_hv', 'nsga2_convergence.final_hv')):.2f}",
+        "nsga2.last_10gen_delta_hv_pct": f"{float(_require(nsga2_conv, 'last_10gen_delta_hv_pct', 'nsga2_convergence.last_10gen_delta_hv_pct')):.2f}",
+        "nsga2.wall_clock_time_s": f"{float(_require(nsga2_conv, 'wall_clock_time_s', 'nsga2_convergence.wall_clock_time_s')):.1f}",
+        "pareto_max_meoh.yield_net_COx": f"{float(_require(max_meoh, 'yield_net_COx', 'nsga2_pareto_max_meoh.yield_net_COx')):.2f}",
+        "pareto_max_meoh.yield_khademi_eq28": f"{float(_require(max_meoh, 'yield_khademi_eq28', 'nsga2_pareto_max_meoh.yield_khademi_eq28')):.2f}",
+        "pareto_max_meoh.X_CH": f"{float(_require(max_meoh, 'X_CH', 'nsga2_pareto_max_meoh.X_CH')):.2f}",
+        "pareto_max_meoh.Benzene_rate_plant": f"{float(_require(max_meoh, 'Benzene_rate_plant', 'nsga2_pareto_max_meoh.Benzene_rate_plant')):.2f}",
+        "pareto_max_meoh.T_max_exo": f"{float(_require(max_meoh, 'T_max_exo', 'nsga2_pareto_max_meoh.T_max_exo')):.2f}",
+        "pareto_max_meoh.T_radial_max": f"{float(_require(max_meoh, 'T_radial_max', 'nsga2_pareto_max_meoh.T_radial_max')):.2f}",
+        "ct_audit.n_points": f"{int(_require(ct_audit, 'n_points', 'countercurrent_feasibility_audit.n_points'))}",
+        "ct_audit.n_feasible": f"{int(_require(ct_audit, 'n_feasible', 'countercurrent_feasibility_audit.n_feasible'))}",
+        "ct_audit.n_sintering_breach": f"{int(_require(ct_audit, 'n_sintering_breach', 'countercurrent_feasibility_audit.n_sintering_breach'))}",
+        "ct_audit.n_unconverged": f"{int(_require(ct_audit, 'n_unconverged', 'countercurrent_feasibility_audit.n_unconverged'))}",
+        "ct_audit.min_T_radial_max_K": f"{float(_require(ct_audit, 'min_T_radial_max_K', 'countercurrent_feasibility_audit.min_T_radial_max_K')):.2f}",
 
         "eos.T0_K": f"{float(_require(eos_cmp, 'T0_K', 'otp_and_eos_audit.eos_comparison.T0_K')):.2f}",
         "eos.T_cool_K": f"{float(_require(eos_cmp, 'T_cool_K', 'otp_and_eos_audit.eos_comparison.T_cool_K')):.2f}",
@@ -505,7 +565,14 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "eos.cmr.kphi_z.diff_pp": _format_signed(float(_require(eos_cmr_kphi, 'diff_vs_ideal_pp', 'eos_cmr_kphi.diff_vs_ideal_pp')), 2),
         "eos.cmr.full.yield_net": f"{float(_require(eos_cmr_full, 'yield_net_COx', 'eos_cmr_full.yield_net_COx')):.2f}",
         "eos.cmr.full.T_max": f"{float(_require(eos_cmr_full, 'T_max_exo', 'eos_cmr_full.T_max_exo')):.1f}",
+        "eos.cmr.full.T_centerline_max": f"{float(_require(eos_cmr_full, 'T_centerline_max', 'eos_cmr_full.T_centerline_max')):.2f}",
         "eos.cmr.full.diff_pp": _format_signed(float(_require(eos_cmr_full, 'diff_vs_ideal_pp', 'eos_cmr_full.diff_vs_ideal_pp')), 2),
+        "eos.cmr.reopt.T0_K": f"{float(_require(eos_cmr_reopt, 'T0_reopt_K', 'eos_cmr_reopt.T0_reopt_K')):.2f}",
+        "eos.cmr.reopt.T_cool_K": f"{float(_require(eos_cmr_reopt, 'T_cool_reopt_K', 'eos_cmr_reopt.T_cool_reopt_K')):.2f}",
+        "eos.cmr.reopt.yield_net": f"{float(_require(eos_cmr_reopt, 'yield_net_COx', 'eos_cmr_reopt.yield_net_COx')):.2f}",
+        "eos.cmr.reopt.T_max": f"{float(_require(eos_cmr_reopt, 'T_max_exo', 'eos_cmr_reopt.T_max_exo')):.1f}",
+        "eos.cmr.reopt.T_radial_max_K": f"{float(_require(eos_cmr_reopt, 'T_radial_max_reopt_K', 'eos_cmr_reopt.T_radial_max_reopt_K')):.2f}",
+        "eos.cmr.reopt.diff_pp": _format_signed(float(_require(eos_cmr_reopt, 'diff_vs_ideal_pp', 'eos_cmr_reopt.diff_vs_ideal_pp')), 2),
         "eos.tcr_knee.T_exo_0": f"{float(_require(eos_tcr_blk, 'T_exo_0_K', 'eos_tcr_blk.T_exo_0_K')):.1f}",
         "eos.tcr_knee.T_endo_0": f"{float(_require(eos_tcr_blk, 'T_endo_0_K', 'eos_tcr_blk.T_endo_0_K')):.1f}",
         "eos.tcr_knee.ideal.yield_net": f"{float(_require(eos_tcr_ideal, 'yield_net_COx', 'eos_tcr_ideal.yield_net_COx')):.2f}",
@@ -515,6 +582,7 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "eos.tcr_knee.kphi_z.diff_pp": _format_signed(float(_require(eos_tcr_kphi, 'diff_vs_ideal_pp', 'eos_tcr_kphi.diff_vs_ideal_pp')), 2),
         "eos.tcr_knee.full.yield_net": f"{float(_require(eos_tcr_full, 'yield_net_COx', 'eos_tcr_full.yield_net_COx')):.2f}",
         "eos.tcr_knee.full.T_max": f"{float(_require(eos_tcr_full, 'T_max_exo', 'eos_tcr_full.T_max_exo')):.1f}",
+        "eos.tcr_knee.full.T_centerline_max": f"{float(_require(eos_tcr_full, 'T_centerline_max', 'eos_tcr_full.T_centerline_max')):.2f}",
         "eos.tcr_knee.full.diff_pp": _format_signed(float(_require(eos_tcr_full, 'diff_vs_ideal_pp', 'eos_tcr_full.diff_vs_ideal_pp')), 2),
         "eos.cmr_hot.phi_MeOH": f"{float(_require(cmr_hot_phi, 'CH3OH', 'cmr_hot_phi.CH3OH')):.3f}",
         "eos.cmr_hot.phi_H2O": f"{float(_require(cmr_hot_phi, 'H2O', 'cmr_hot_phi.H2O')):.3f}",
@@ -528,11 +596,19 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
         "tcr_nsga2_optimum.S_allow_MPa": f"{float(_require(knee_hoop, 'S_allow_MPa', 'tcr_nsga2_optimum.hoop_stress.S_allow_MPa')):.1f}",
         "ble.fehe_recovered_cmr_MW": f"{float(_require(ble_req, 'fehe_recovered_cmr_MW', 'battery_limit_energy.fehe_recovered_cmr_MW')):.2f}",
         "ble.cmr_pinched_net_heating_MW": f"{float(_require(ble_req, 'cmr_pinched_net_heating_MW', 'battery_limit_energy.cmr_pinched_net_heating_MW')):.2f}",
+        "ble.cmr_flash_pinched_MW": f"{float(_require(ble_cmr, 'Q_flash_pinched_MW', 'battery_limit_energy.cmr_optimized.Q_flash_pinched_MW')):.2f}",
         "ble.fehe_recovered_tcr_MW": f"{float(_require(ble_req, 'fehe_recovered_tcr_MW', 'battery_limit_energy.fehe_recovered_tcr_MW')):.2f}",
         "ble.tcr_pinched_net_heating_MW": f"{float(_require(ble_req, 'tcr_pinched_net_heating_MW', 'battery_limit_energy.tcr_pinched_net_heating_MW')):.2f}",
+        "ble.tcr_flash_pinched_MW": f"{float(_require(ble_req, 'Q_flash_pinched_MW', 'battery_limit_energy.Q_flash_pinched_MW')):.2f}",
         "ble.delta_pinched_MW": _format_signed(float(_require(ble_req, 'delta_tcr_minus_cmr_pinched_net_thermal_MW', 'battery_limit_energy.delta_tcr_minus_cmr_pinched_net_thermal_MW')), 2),
         "ble.shell_flash_c6_vapor_slip_pct": f"{float(_require(ble_req, 'shell_flash_c6_vapor_slip_pct', 'battery_limit_energy.shell_flash_c6_vapor_slip_pct')):.2f}",
         "ble.psa_3stage_adiabatic_full_cofeed_MW": f"{float(_require(ble_req, 'psa_3stage_adiabatic_full_cofeed_MW', 'battery_limit_energy.psa_3stage_adiabatic_full_cofeed_MW')):.2f}",
+        "ble.psa_3stage_adiabatic_wet_offgas_MW": f"{float(_require(ble_req, 'psa_3stage_adiabatic_wet_offgas_MW', 'battery_limit_energy.psa_3stage_adiabatic_wet_offgas_MW')):.2f}",
+        "ble.T_bp_CH_K": f"{float(_require(ble_req, 'T_bp_CH_K', 'battery_limit_energy.T_bp_CH_K')):.1f}",
+        "ble.T_dew_CH_K": f"{float(_require(ble_req, 'T_dew_CH_K', 'battery_limit_energy.T_dew_CH_K')):.1f}",
+        "ble.dH_vap_CH_kJ_mol": f"{float(_require(ble_req, 'dH_vap_CH_kJ_mol', 'battery_limit_energy.dH_vap_CH_kJ_mol')):.2f}",
+        "duties_knee.T_bp_CH_K": f"{float(_require(duties_knee, 'T_bp_CH_K', 'process_thermal_duties.tcr_nsga2_optimum.T_bp_CH_K')):.1f}",
+        "duties_knee.T_dew_CH_K": f"{float(_require(duties_knee, 'T_dew_CH_K', 'process_thermal_duties.tcr_nsga2_optimum.T_dew_CH_K')):.1f}",
         "ble.extractive_range_min_MW": f"{float(ble_ext_range[0]):.2f}",
         "ble.extractive_range_max_MW": f"{float(ble_ext_range[1]):.2f}",
         "wc.bed_lifting_ratio_045_fixed_rho_b": f"{float(_require(wc, 'bed_lifting_ratio_eps_045_fixed_rho_b', 'wc.bed_lifting_ratio_eps_045_fixed_rho_b')):.2f}",
@@ -548,24 +624,26 @@ def build_replacement_dict(results: Dict[str, Any]) -> Dict[str, str]:
 
 
 def validate_latex_syntax(rendered: str) -> None:
-    """Automated line-by-line LaTeX syntax validation gate."""
-    for line_idx, line_str in enumerate(rendered.splitlines(), start=1):
-        line_inline = re.sub(r"\$\$.*?\$\$", "", line_str)
-        if line_inline.count("$") % 2 != 0:
+    """Automated LaTeX syntax validation gate supporting both single-line and multi-line $$...$$ blocks."""
+    # Strip multi-line $$...$$ blocks first while validating their contents cleanly
+    for block in re.findall(r"\$\$(.*?)\$\$", rendered, flags=re.DOTALL):
+        if re.search(r"(?<!\\)%", block):
+            raise ValueError(f"Rendered manuscript has unescaped '%' in display math: '$${block}$$'")
+        if "\u2013" in block:
+            raise ValueError(f"Rendered manuscript has non-ASCII en-dash in display math: '$${block}$$'")
+
+    stripped_display = re.sub(r"\$\$.*?\$\$", "", rendered, flags=re.DOTALL)
+    for line_idx, line_str in enumerate(stripped_display.splitlines(), start=1):
+        if line_str.count("$") % 2 != 0:
             raise ValueError(
                 f"Rendered manuscript has odd '$' math delimiters on line {line_idx}: {line_str.strip()}"
             )
-        for block in re.findall(r"\$\$(.*?)\$\$", line_str):
-            if re.search(r"(?<!\\)%", block):
-                raise ValueError(
-                    f"Rendered manuscript has unescaped '%' in display math on line {line_idx}: '$${block}$$'"
-                )
-        for block in re.findall(r"\$([^\$\n]+)\$", line_inline):
+        for block in re.findall(r"\$([^\$\n]+)\$", line_str):
             if re.search(r"(?<!\\)%", block):
                 raise ValueError(
                     f"Rendered manuscript has unescaped '%' in inline math on line {line_idx}: '${block}$'"
                 )
-        outside_math = re.sub(r"\$[^\$\n]+\$", " ", line_inline)
+        outside_math = re.sub(r"\$[^\$\n]+\$", " ", line_str)
         if re.search(r"\\(?:ge|le|text|mathcal|approx|times|Delta|eta|phi)\b", outside_math):
             raise ValueError(
                 f"Rendered manuscript has LaTeX math command outside '$' delimiters (possible nested '$') on line {line_idx}: {line_str.strip()}"

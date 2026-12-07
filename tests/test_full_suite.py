@@ -15,7 +15,9 @@ from tcr.config import load_config
 from tcr.geometry import ReactorGeometry
 from tcr.solvers import solve_conventional
 from tcr.metrics import evaluate_run_metrics
-from check_manuscript_consistency import check_consistency, _extract_section, _parse_citation_tokens
+from check_manuscript_consistency import (
+    check_consistency, _extract_section, _parse_citation_tokens, _parse_citation_sequence
+)
 
 
 @pytest.fixture(scope="module")
@@ -84,8 +86,8 @@ def test_t10_manuscript_consistency_and_assets():
         "sensitivity_analysis",
     ]
     for stem in expected_stems:
-        assert os.path.exists(f"figures/{stem}.png"), f"Missing figures/{stem}.png"
-        assert os.path.exists(f"figures/{stem}.pdf"), f"Missing figures/{stem}.pdf"
+        assert os.path.exists(f"figures/{stem}.png") and os.path.getsize(f"figures/{stem}.png") > 10000, f"Missing/empty figures/{stem}.png"
+        assert os.path.exists(f"figures/{stem}.pdf") and os.path.getsize(f"figures/{stem}.pdf") > 5000, f"Missing/empty figures/{stem}.pdf"
         assert not os.path.exists(f"{stem}.png"), f"Duplicate root PNG {stem}.png should not exist"
 
     for stale in ("fig1_thermal_profiles", "fig2_conversion_profiles", "fig3_enthalpy_balance", "fig4_pareto_frontier"):
@@ -107,7 +109,9 @@ def test_t10_manuscript_consistency_and_assets():
     assert ref_m is not None
     ref_nums = [int(n) for n in re.findall(r"^(\d+)\.\s+", ms[ref_m.end():], flags=re.MULTILINE)]
     cited = _parse_citation_tokens(ms[:ref_m.start()])
+    cited_seq = _parse_citation_sequence(ms[:ref_m.start()])
     assert set(ref_nums) == cited
+    assert cited_seq == ref_nums, f"Citations not sequential on first appearance: {cited_seq} vs {ref_nums}"
 
 
 def test_t12_benchmark_verification(results):

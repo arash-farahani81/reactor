@@ -37,7 +37,7 @@ from tcr.solvers import (
     cross_check_countercurrent_bvp
 )
 from tcr.metrics import (
-    evaluate_run_metrics, check_element_balances,
+    evaluate_run_metrics, check_element_balances, calc_stream_enthalpy_flow,
     ELEM_TUBE, ELEM_SHELL, SPECIES_TUBE, SPECIES_SHELL
 )
 
@@ -236,6 +236,11 @@ def test_t4_physical_pressure_and_clamps(cfg, geom):
     P_endo_ct = res_ct.y[-1]
     assert np.all(P_exo_ct > 1.0e6), "Counter-current tube pressure must remain high (> 10 bar)"
     assert P_endo_ct[0] >= 1.10e5, f"Counter-current shell exit pressure {P_endo_ct[0]/1e5:.2f} bar must be >= 1.10 bar"
+    # Axial flow/pressure direction check: shell enters at z=L (-1) and exits at z=0 (0)
+    assert P_endo_ct[-1] > P_endo_ct[0], "Counter-current shell pressure must decrease from z=L inlet to z=0 outlet"
+    assert np.all(np.diff(P_endo_ct) >= -1e-6), "Counter-current shell dP/dz must be positive (flowing L -> 0)"
+    assert res_ct.y[7, -1] >= res_ct.y[7, 0], "Counter-current CH flow must enter at z=L and decrease toward z=0"
+    assert res_ct.y[8, 0] > res_ct.y[8, -1], "Counter-current benzene must accumulate toward z=0 exit"
     assert res_ct.clamp_violations == 0, f"Counter-current clamp violations must be 0, got {res_ct.clamp_violations}"
 
     # 3. Optimized cases from simulation_results.json
@@ -362,7 +367,7 @@ def test_t6_countercurrent_picard_convergence(cfg, geom):
 
 
 def test_t7_physical_limiting_cases(cfg, geom):
-    """T7: Physical limiting cases: U -> 0 gives uncoupled streams."""
+    """T7: Physical limiting cases: U -> 0 and F_endo -> 0 both yield uncoupled adiabatic tube streams."""
     geom_adiabatic = copy.deepcopy(geom)
     geom_adiabatic.Kw = 1e-12
 
@@ -374,6 +379,32 @@ def test_t7_physical_limiting_cases(cfg, geom):
     )
     m_zero = evaluate_run_metrics(res_zero, geom_adiabatic, mode="cocurrent")
     assert abs(m_zero["Q_wall_total_MW"]) < 1e-4, f"Q_wall_total_MW should be ~0 with Kw->0, got {m_zero['Q_wall_total_MW']} MW"
+
+    # F_endo -> 0 limiting case: negligible shell thermal capacity flow -> converges to adiabatic tube
+    res_tiny_shell = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, 1e-5,
+        kinetics_mode="production_vbf", use_dynamic_thiele=False, isobaric_shell=True
+    )
+    assert res_tiny_shell.success
+    n_sh = len(cfg.feed_shell.y0)
+    F_e_tiny = res_tiny_shell.y[0:7, :]
+    T_e_tiny = res_tiny_shell.y[7 + n_sh, :]
+    y_net_tiny = (float(F_e_tiny[3, -1]) - float(F_e_tiny[3, 0])) / max(float(F_e_tiny[1, 0] + F_e_tiny[2, 0]), 1e-15) * 100.0
+    dH_tube_tiny_MW = (
+        calc_stream_enthalpy_flow(F_e_tiny[:, -1], SPECIES_TUBE, float(T_e_tiny[-1]), use_real_gas_eos=False)
+        - calc_stream_enthalpy_flow(F_e_tiny[:, 0], SPECIES_TUBE, float(T_e_tiny[0]), use_real_gas_eos=False)
+    ) * geom.N_tubes / 1e6
+    assert abs(dH_tube_tiny_MW) < 5e-3, (
+        f"Expected near-zero plant wall enthalpy exchange as F_endo -> 0, got {dH_tube_tiny_MW:.5f} MW"
+    )
+    assert abs(y_net_tiny - m_zero["yield_net_COx"]) < 0.05, (
+        f"F_endo -> 0 yield ({y_net_tiny:.3f}%) should match Kw -> 0 adiabatic tube ({m_zero['yield_net_COx']:.3f}%)"
+    )
+    assert abs(float(T_e_tiny[-1]) - float(res_zero.y[7 + n_sh, -1])) < 0.1, (
+        "F_endo -> 0 exit tube temperature should converge to Kw -> 0 adiabatic limit"
+    )
 
 
 def test_t11_local_wall_heat_flux_equality(cfg, geom):
@@ -1073,6 +1104,72 @@ def test_t26_optimize_benchmark_io_smoke(cfg, geom):
     cfg_ar.feed_shell.y0 = np.array([0.50, 0.10, 0.05, 0.35], dtype=float)
     io_ar = calc_process_thermal_duties(cfg_ar, geom, res_mock)
     assert np.isfinite(io_ar["total_feed_preheat_duty_MW"]) and io_ar["total_feed_preheat_duty_MW"] > 0.0
+
+
+def test_t27_plots_smoke(cfg, geom, tmp_path):
+    """T27: Fast smoke check verifying all 6 plot functions in tcr/plots.py run cleanly on saved JSON."""
+    if not os.path.exists("simulation_results.json"):
+        pytest.skip("simulation_results.json not present")
+
+    from tcr.plots import (
+        plot_reactor_schematic,
+        plot_reactor_results,
+        plot_multiphysics_profiles,
+        plot_comparison_coupled_vs_conventional,
+        plot_pareto_frontier,
+        plot_sensitivity_analysis,
+    )
+
+    with open("simulation_results.json", "r", encoding="utf-8") as f:
+        res_json = json.load(f)
+
+    sol_cv = solve_conventional(
+        geom, cfg.cat_tube, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        T_coolant=cfg.transport.T_coolant, kinetics_mode="production_vbf",
+        use_dynamic_thiele=False, use_real_gas_eos=cfg.use_real_gas_eos,
+    )
+    sol_co = solve_cocurrent(
+        geom, cfg.cat_tube, cfg.cat_shell, cfg.transport, cfg.solver,
+        cfg.feed_tube.y0, cfg.feed_tube.T0, cfg.feed_tube.P0, cfg.feed_tube.F_total0,
+        cfg.feed_shell.y0, cfg.feed_shell.T0, cfg.feed_shell.P0, cfg.feed_shell.F_total0,
+        kinetics_mode="production_vbf", use_dynamic_thiele=False, use_real_gas_eos=cfg.use_real_gas_eos,
+    )
+
+    out1 = tmp_path / "p1.png"
+    out2 = tmp_path / "p2.png"
+    out3 = tmp_path / "p3.png"
+    out4 = tmp_path / "p4.png"
+    out5 = tmp_path / "p5.png"
+    out6 = tmp_path / "p6.png"
+
+    plot_reactor_schematic(out_path=str(out1), results_dict=res_json, cfg=cfg)
+    plot_reactor_results(
+        sol_co, geom, otp_audit=res_json.get("otp_and_eos_audit"),
+        metrics_dict=res_json, sol_cmr_opt=sol_cv, sol_knee=sol_co, out_path=str(out2)
+    )
+    plot_multiphysics_profiles(
+        sol_co, sol_co, sol_cv, geom, sol_knee=sol_co, sol_cmr_opt=sol_cv,
+        metrics_dict=res_json, rho_b_shell=cfg.cat_shell.rho_b, cfg=cfg, out_path=str(out3)
+    )
+    plot_comparison_coupled_vs_conventional(
+        sol_co, sol_cv, metrics_dict=res_json,
+        battery_limit=res_json.get("battery_limit_energy"), out_path=str(out4)
+    )
+    knee_res = res_json["tcr_nsga2_optimum"]
+    kv = knee_res["decision_variables"]
+    opt_mock = {
+        "F_pareto": np.array([[-float(knee_res["yield_net_COx"]), -float(knee_res["Benzene_rate_plant"]), float(knee_res["T_max_exo"])]]),
+        "X_pareto": np.array([[float(kv["T_exo_0_K"]), float(kv["T_endo_0_K"]), float(kv["F_endo_mol_s"]), float(kv["P_endo_0_bar"]) * 1e5]]),
+        "knee_idx": 0,
+        "knee_results": knee_res,
+    }
+    plot_pareto_frontier(opt_mock, metrics_dict=res_json, otp_audit=res_json.get("otp_and_eos_audit"), out_path=str(out5))
+    plot_sensitivity_analysis(res_json.get("sensitivity_analysis", {}), metrics_dict=res_json, out_path=str(out6))
+
+    for p in (out1, out2, out3, out4, out5, out6):
+        assert p.exists() and p.stat().st_size > 10000, f"Smoke plot missing or empty: {p}"
+
 
 
 

@@ -61,6 +61,7 @@ FORBIDDEN_PATTERNS = [
     ("Stale Biot number Bi_h = 3.45 (from k_er=2.20)", r"Bi_h\s*=\s*3\.45"),
     ("Stale radial overshoot 3.98 K (from k_er=2.20)", r"3\.98\s*\\?text\{?\s*K\}?"),
     ("Stale ideal-gas underprediction claim (+3-6 pp)", r"\+3[-–]6\s*(?:%|percentage\s+points)|3[-–]6\s*percentage\s+points"),
+    ("Forbidden overclaim term 'techno-economic'", r"techno[-\s]?economic"),
     ("Raw mermaid code block", r"```mermaid"),
 ]
 
@@ -85,25 +86,34 @@ def _extract_section(text: str, heading: str) -> str:
     return (rest[:m_next.start()] if m_next else rest).strip()
 
 
-def _parse_citation_tokens(body_text: str) -> set[int]:
-    """Extract all numeric bracketed citation IDs [k] or [k1, k2] or [k1-k2] from prose/tables."""
-    cited: set[int] = set()
-    # Strip markdown image/link brackets, ORCID bracket placeholder, display math, and inline math
+def _parse_citation_sequence(body_text: str) -> list[int]:
+    """Return unique bracketed citation IDs [k] / [k1,k2] / [k1-k2] in strict first-appearance order."""
+    seen: list[int] = []
+    seen_set: set[int] = set()
     cleaned = re.sub(r"ORCID:\s*\[[^\]]*\]", " ", body_text)
     cleaned = re.sub(r"!?\[[^\]]*\]\([^\)]*\)", " ", cleaned)
     cleaned = re.sub(r"\$\$.*?\$\$", " ", cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"\$[^\$\n]+\$", " ", cleaned)
-    # Match integer-only bracket groups such as [1], [1,3], [1-4], [1, 15, 16]
     for grp in re.findall(r"(?<!\\)\[(\d+(?:\s*(?:,|-|–)\s*\d+)*)\]", cleaned):
         for part in re.split(r"\s*,\s*", grp.strip()):
             bounds = re.split(r"\s*[-–]\s*", part)
             if len(bounds) == 2:
                 lo, hi = int(bounds[0]), int(bounds[1])
-                if hi >= lo and (hi - lo) <= 50:
-                    cited.update(range(lo, hi + 1))
+                nums = range(lo, hi + 1) if (hi >= lo and (hi - lo) <= 50) else ()
             elif len(bounds) == 1:
-                cited.add(int(bounds[0]))
-    return cited
+                nums = (int(bounds[0]),)
+            else:
+                nums = ()
+            for n in nums:
+                if n not in seen_set:
+                    seen_set.add(n)
+                    seen.append(n)
+    return seen
+
+
+def _parse_citation_tokens(body_text: str) -> set[int]:
+    """Extract all numeric bracketed citation IDs [k] or [k1, k2] or [k1-k2] from prose/tables."""
+    return set(_parse_citation_sequence(body_text))
 
 
 def check_consistency(
@@ -191,7 +201,7 @@ def check_consistency(
     if not (150 <= len(abstract_words) <= 250):
         errors.append(f"Abstract word count must be 150-250 words, found {len(abstract_words)} words.")
 
-    # 3c. Citation bijection check between body [1]-[N] and References
+    # 3c. Citation bijection & strict first-appearance sequential order [1, 2, ..., N]
     ref_match = re.search(r"^##\s+8\.\s+References\s*$", text, flags=re.MULTILINE)
     if not ref_match:
         errors.append("Missing '## 8. References' section.")
@@ -203,13 +213,29 @@ def check_consistency(
         if ref_nums != expected_seq:
             errors.append(f"References are not numbered sequentially 1..N: {ref_nums}")
         ref_set = set(ref_nums)
-        cited_set = _parse_citation_tokens(body_part)
+        cited_seq = _parse_citation_sequence(body_part)
+        cited_set = set(cited_seq)
         uncited = sorted(ref_set - cited_set)
         orphan = sorted(cited_set - ref_set)
         if uncited:
             errors.append(f"Uncited references in References list: {uncited}")
         if orphan:
             errors.append(f"Orphan citation numbers in body text not in References: {orphan}")
+        if cited_seq != expected_seq:
+            errors.append(
+                f"In-text citations are not in strict first-appearance sequential order 1..{len(expected_seq)}: {cited_seq}"
+            )
+
+    # 3c-bis. Strict 3-column Nomenclature table row integrity check (catches unescaped '|' pipes)
+    nom_sec = _extract_section(text, "Nomenclature")
+    for nom_idx, nom_line in enumerate(nom_sec.splitlines(), start=1):
+        ln_strip = nom_line.strip()
+        if ln_strip.startswith("|"):
+            cells = re.split(r"(?<!\\)\|", ln_strip.strip("|"))
+            if len(cells) != 3:
+                errors.append(
+                    f"Nomenclature table row {nom_idx} must have strictly 3 columns, found {len(cells)}: {ln_strip}"
+                )
 
     # 3d. Sequential Tables 1-9, Figures 1-6 in figures/, and Equations (1)-(N)
     table_nums = [int(n) for n in re.findall(r"^\*\*Table\s+(\d+)\.\*\*", text, flags=re.MULTILINE)]
@@ -228,19 +254,19 @@ def check_consistency(
     if not eq_tags or eq_tags != list(range(1, len(eq_tags) + 1)):
         errors.append(f"Display equations must have sequential \\tag{{1}}..{{N}}, found {eq_tags}")
 
-    # 4. Strict line-by-line LaTeX syntax gate (odd $, unescaped %, en-dashes in math)
-    for line_idx, line_str in enumerate(text.splitlines(), start=1):
-        line_inline = re.sub(r"\$\$.*?\$\$", "", line_str)
-        if line_inline.count("$") % 2 != 0:
+    # 4. LaTeX syntax gate handling both single-line and multi-line $$...$$ math blocks
+    for block in re.findall(r"\$\$(.*?)\$\$", text, flags=re.DOTALL):
+        if re.search(r"(?<!\\)%", block):
+            errors.append(f"Unescaped '%' found inside display math block: '$${block}$$'")
+        if "\u2013" in block:
+            errors.append(f"Non-ASCII en-dash found inside display math block: '$${block}$$'")
+
+    text_no_display = re.sub(r"\$\$.*?\$\$", "", text, flags=re.DOTALL)
+    for line_idx, line_str in enumerate(text_no_display.splitlines(), start=1):
+        if line_str.count("$") % 2 != 0:
             errors.append(f"Line {line_idx}: Odd number of '$' math delimiters: {line_str.strip()}")
 
-        for block in re.findall(r"\$\$(.*?)\$\$", line_str):
-            if re.search(r"(?<!\\)%", block):
-                errors.append(f"Line {line_idx}: Unescaped '%' found inside display math: '$${block}$$'")
-            if "\u2013" in block:
-                errors.append(f"Line {line_idx}: Non-ASCII en-dash found inside display math: '$${block}$$'")
-
-        for block in re.findall(r"\$([^\$\n]+)\$", line_inline):
+        for block in re.findall(r"\$([^\$\n]+)\$", line_str):
             if re.search(r"(?<!\\)%", block):
                 errors.append(f"Line {line_idx}: Unescaped '%' found inside inline math: '${block}$'")
             if "\u2013" in block:
@@ -373,6 +399,36 @@ def check_consistency(
         it_n = int(counter["picard_iterations"])
         if f"${it_n}$ iterations" not in text and f"{it_n} iterations" not in text:
             errors.append(f"Missing countercurrent_baseline picard_iterations: '${it_n}$ iterations' not found in manuscript.")
+
+    # 5b. JSON Physics Invariant Gates (clamp_violations==0, enthalpy <0.5%, T_radial_max <= 535.0 K)
+    for reg_key in ("conventional_baseline", "conventional_optimized", "cocurrent_baseline", "countercurrent_baseline", "tcr_nsga2_optimum"):
+        reg = res[reg_key]
+        if int(reg.get("clamp_violations", -1)) != 0:
+            errors.append(f"JSON invariant breach: {reg_key}.clamp_violations = {reg.get('clamp_violations')} != 0")
+        if float(reg.get("enthalpy_err_tube_pct", 999.0)) >= 0.5:
+            errors.append(f"JSON invariant breach: {reg_key}.enthalpy_err_tube_pct = {reg.get('enthalpy_err_tube_pct')} >= 0.5%")
+        if "enthalpy_err_shell_pct" in reg and reg["enthalpy_err_shell_pct"] is not None:
+            if float(reg["enthalpy_err_shell_pct"]) >= 0.5:
+                errors.append(f"JSON invariant breach: {reg_key}.enthalpy_err_shell_pct = {reg['enthalpy_err_shell_pct']} >= 0.5%")
+
+    for bkey in ("simulation_cmr", "simulation_tcr_thermo", "simulation_tcr_literal"):
+        if int(bench[bkey].get("clamp_violations", -1)) != 0:
+            errors.append(f"JSON invariant breach: benchmark.{bkey}.clamp_violations != 0")
+
+    for opt_key in ("conventional_optimized", "tcr_nsga2_optimum", "nsga2_pareto_max_meoh"):
+        opt_blk = _require_key(res, opt_key, opt_key)
+        t_rad = float(_require_key(opt_blk, "T_radial_max", f"{opt_key}.T_radial_max"))
+        if t_rad > 535.0:
+            errors.append(f"JSON invariant breach: {opt_key}.T_radial_max = {t_rad:.4f} K > 535.0 K")
+
+    eos_reopt_blk = _require_key(eos_cmp.get("cmr_optimized", {}), "pr_eos_full_fugacity_constrained", "eos_cmr_reopt")
+    t_rad_eos_cmr = float(_require_key(eos_reopt_blk, "T_radial_max_reopt_K", "eos_reopt.T_radial_max_reopt_K"))
+    if t_rad_eos_cmr > 535.0:
+        errors.append(f"JSON invariant breach: PR-EOS constrained CMR_opt T_radial_max = {t_rad_eos_cmr:.4f} K > 535.0 K")
+
+    t_cl_eos_tcr = float(_require_key(eos_cmp.get("tcr_knee", {}).get("pr_eos_full_fugacity", {}), "T_centerline_max", "eos_tcr_full.T_centerline_max"))
+    if t_cl_eos_tcr > 535.0:
+        errors.append(f"JSON invariant breach: PR-EOS TCR knee T_centerline_max = {t_cl_eos_tcr:.4f} K > 535.0 K")
 
     # 6. Check simulation_summary.md synchronization
     if os.path.exists(summary_path):
